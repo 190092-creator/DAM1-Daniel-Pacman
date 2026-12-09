@@ -1,5 +1,14 @@
 package es.sanalberto.daniel.pacman;
 
+import es.sanalberto.daniel.pacman.config.Direction;
+import es.sanalberto.daniel.pacman.config.GameConfig;
+import es.sanalberto.daniel.pacman.config.GameState;
+import es.sanalberto.daniel.pacman.config.GridPoint;
+import es.sanalberto.daniel.pacman.map.GhostSpawnPathfinder;
+import es.sanalberto.daniel.pacman.map.MazeBoard;
+import es.sanalberto.daniel.pacman.map.MazeCatalog;
+import static es.sanalberto.daniel.pacman.config.GameConfig.*;
+
 import javafx.animation.AnimationTimer;
 import javafx.application.Application;
 import javafx.geometry.Insets;
@@ -22,11 +31,8 @@ import javafx.scene.text.FontWeight;
 import javafx.scene.text.TextAlignment;
 import javafx.stage.Stage;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Queue;
 import java.util.Random;
 
 /**
@@ -39,38 +45,6 @@ import java.util.Random;
 public final class PacMan extends Application {
 
     // ============================== CONSTANTES ==============================
-    private enum State { MENU, PLAYING, PAUSED, LEVEL_INTRO, GAME_OVER, WIN }
-    private enum Dir { UP, DOWN, LEFT, RIGHT, NONE }
-
-    private record Point(int x, int y) {}
-
-    private static final int CELL = 26;                 // px por celda
-    private static final int HUD_H = 56;                // alto del HUD
-    private static final int START_LIVES = 3;
-
-    private static final int DOT_SCORE = 10, POWER_SCORE = 50, GHOST_SCORE = 250, FRUIT_SCORE = 100;
-    private static final int PAC_BASE = 120;            // px/s
-    private static final int FRUIT_INTERVAL = 12_000;   // reaparece cada 12 s (ms)
-    private static final int FRUIT_LIFE = 8_000;        // vive 8 s (ms)
-    private static final int GHOSTS_PER_LEVEL = 4;
-
-    /** Datos por nivel: {nombre, velocidadFantasmaBase(px/s), segundosModoPoder}. */
-    private static final Object[][] LEVELS = {
-            {"NIVEL 1 · Tranquilo",  62.0, 8.0},
-            {"NIVEL 2 · Animado",    82.0, 7.0},
-            {"NIVEL 3 · Rápido",    102.0, 6.0},
-            {"NIVEL 4 · Frenético", 122.0, 5.0},
-            {"NIVEL 5 · Laberinto", 142.0, 4.5},
-            {"NIVEL 6 · Maestro",   162.0, 4.0},
-    };
-
-    /** Proporción de velocidad del fantasma asustado respecto a Pac-Man por nivel (siempre por debajo de pacman). */
-    private static final double[] FRIGHTENED_RATIOS = {0.76, 0.83, 0.89, 0.94, 0.96, 0.98};
-
-    /** Modos scatter/chase globales (segundos). El último queda fijo en chase. */
-    private static final double[] MODE_SEQ = {7, 20, 7, 20, 5, 20, 5};
-    private static final boolean[] MODE_IS_CHASE = {false, true, false, true, false, true, true};
-
     private static final Color BG = Color.rgb(8, 8, 22);
     private static final Color WALL_BLUE = Color.rgb(45, 65, 215);
     private static final Color WALL_INNER_BLUE = Color.rgb(120, 150, 255);
@@ -86,227 +60,24 @@ public final class PacMan extends Application {
             Color.rgb(255, 140, 40)   // Clyde (naranja)
     };
 
-    // ============================ LABERINTOS ===============================
-    // #=muro  .=punto  o=bola de poder  ' '=vacío  -=puerta  G=spawn fantasma
-    // T=fruta (bajo la casa)  P=spawn Pac-Man
-    private static final String[][] MAZES = {
-            { // -------- NIVEL 1: clásico, pasillos anchos --------
-                    "###########################",
-                    "#............#............#",
-                    "#.####.#####.#.#####.####.#",
-                    "#o####.#####.#.#####.####o#",
-                    "#.####.#####.#.#####.####.#",
-                    "#.........................#",
-                    "#.####.#.#######.#.####.###",
-                    "#.####.#.#######.#.####.###",
-                    "#......#....#....#......  #",
-                    "######.###  #  ###.###### #",
-                    "     #.###  #  ###.#####  #",
-                    "     #.##       ##.#####  #",
-                    "     #.## ##-## ##.#####  #",
-                    "######.## #   # ##.###### #",
-                    "#.....    #   #    ...... #",
-                    "######.## #   # ##.###### #",
-                    "     #.## ##### ##.#####  #",
-                    "     #.##       ##.#####  #",
-                    "     #.## ##### ##.#####  #",
-                    "######.## ##### ##.###### #",
-                    "#............#............#",
-                    "#.####.#####.#.#####.####.#",
-                    "#.####.#####.#.#####.####.#",
-                    "#o..##.......P.......##..o#",
-                    "###.##.#.#######.#.##.#####",
-                    "###.##.#.#######.#.##.#####",
-                    "#......#....#....#........#",
-                    "#.#########.#.#########.###",
-                    "#.#########.#.#########.###",
-                    "#.........................#",
-                    "###########################"},
-            { // -------- NIVEL 2: más pasillos y cruces --------
-                    "###########################",
-                    "#o....#.............#....o#",
-                    "#.###.#.###########.#.###.#",
-                    "#.#...#.............#...#.#",
-                    "#.#.###.###########.###.#.#",
-                    "#.#.....................#.#",
-                    "#.###.#.###########.#.###.#",
-                    "#.....#.............#.....#",
-                    "#####.#.###########.#.#####",
-                    "#.....#.............#.....#",
-                    "#.###.#.###########.#.###.#",
-                    "#...#.#.............#.#...#",
-                    "###.#.#.##-------##.#.#.###",
-                    "#...#.#.#         #.#.#...#",
-                    "#.###.#.# G     G #.#.###.#",
-                    "#...#.#.#         #.#.#...#",
-                    "###.#.#.###########.#.#.###",
-                    "#...#.#.............#.#...#",
-                    "#.###.#.###########.#.###.#",
-                    "#.....#.............#.....#",
-                    "#####.#.###########.#.#####",
-                    "#.....#.............#.....#",
-                    "#.###.#.###########.#.###.#",
-                    "#.#...#.............#...#.#",
-                    "#.#.###.###########.###.#.#",
-                    "#.#.....................#.#",
-                    "#.###.#.###########.#.###.#",
-                    "#...#.#.............#.#...#",
-                    "###.#.#.###########.#.#.###",
-                    "#o....#......P......#....o#",
-                    "###########################"
-            },
-            { // -------- NIVEL 3: denso, muchos giros --------
-                    "###########################",
-                    "#o....#.............#....o#",
-                    "#.###.#.###.###.###.#.###.#",
-                    "#.#...#...#.###.#...#...#.#",
-                    "#.#.#####.#.###.#.#####.#.#",
-                    "#.#.#...#.#.###.#.#...#.#.#",
-                    "#.#.#.#.#.#.###.#.#.#.#.#.#",
-                    "#...#.#...#.....#...#.#...#",
-                    "###.#.###.#######.###.#.###",
-                    "#...#.#.............#.#...#",
-                    "#.###.#.###########.#.###.#",
-                    "#.....#.............#.....#",
-                    "#####.#.##-------##.#.#####",
-                    "#.....#.#         #.#.....#",
-                    "#.###.#.# G     G #.#.###.#",
-                    "#...#.#.#         #.#.#...#",
-                    "###.#.#.###########.#.#.###",
-                    "#...#.#.............#.#...#",
-                    "#.###.#.###########.#.###.#",
-                    "#...#.#.............#.#...#",
-                    "###.#.###.#######.###.#.###",
-                    "#...#.#...#.....#...#.#...#",
-                    "#.#.#.#.#.#.###.#.#.#.#.#.#",
-                    "#.#.#...#.#.###.#.#...#.#.#",
-                    "#.#.#####.#.###.#.#####.#.#",
-                    "#.#...#...#.###.#...#...#.#",
-                    "#.###.#.###.###.###.#.###.#",
-                    "#.....#.............#.....#",
-                    "#####.#.###########.#.#####",
-                    "#o....#......P......#....o#",
-                    "###########################"
-            },
-            { // -------- NIVEL 4: abierto y traicionero --------
-                    "###########################",
-                    "#......#.....#.....#......#",
-                    "#.####.#.###.#.###.#.####.#",
-                    "#.#.......................#",
-                    "#.#.####.#####.#####.####.#",
-                    "#.#....#.#...#.#...#.#....#",
-                    "#.####.#.#.#.#.#.#.#.#.####",
-                    "#......#.#.#.#.#.#.#......#",
-                    "#.####.#.#.#.#.#.#.#.####.#",
-                    "#.#....#.#.#.#.#.#.#....#.#",
-                    "#.#.####.#.#.#.#.#.####.#.#",
-                    "#.#.#....#.......#....#.#.#",
-                    "#.#.#.####.......####.#.#.#",
-                    "#.#.#.#  ##-----##  #.#.#.#",
-                    "#.#...#  #       #  #...#.#",
-                    "#.#.###  #   G   #  ###.#.#",
-                    "#.#.#    #       #    #.#.#",
-                    "#.#.#.###############.#.#.#",
-                    "#.#.#.................#.#.#",
-                    "#.#.###################.#.#",
-                    "#.#.....................#.#",
-                    "#.#######################.#",
-                    "#.........................#",
-                    "#.#####.###.###.###.#####.#",
-                    "#.#...#.#...#.#.#...#...#.#",
-                    "#.#.#.#.#.###.#.###.#.#.#.#",
-                    "#.#.#...#.....#.....#.#.#.#",
-                    "#.#.###################.#.#",
-                    "#.#.....................#.#",
-                    "#o..........P...........o.#",
-                    "###########################"
-            },
-            { // -------- NIVEL 5: laberinto sinuoso y complejo --------
-                    "###########################",
-                    "#o.......................o#",
-                    "#.###.#.###########.#.###.#",
-                    "#.#...#.....#.#.....#...#.#",
-                    "#.#.#####.#.#.#.#.#####.#.#",
-                    "#.#.#...#.#.#.#.#.#...#.#.#",
-                    "#.###.#.#.###.###.#.#.###.#",
-                    "#.....#.#...#.#...#.#.....#",
-                    "#####.#.###.#.#.###.#.#####",
-                    "#.....#...#.....#...#.....#",
-                    "#.###.###.#.###.#.###.###.#",
-                    "#...#.....#     #.....#...#",
-                    "###.#.###.##---##.###.#.###",
-                    "#...#.#...#     #...#.#...#",
-                    "  #.#.#.#.# G G #.#.#.#.#  ",
-                    "###.#.#...#     #...#.#.###",
-                    "#...#.###.#######.###.#...#",
-                    "#.###.....#.....#.....###.#",
-                    "#.....###.#.###.#.###.....#",
-                    "#####...#.#...#.#.#...#####",
-                    "#.....#.#.###.#.#.#.#.....#",
-                    "#.###.#.#...#.#.#.#.#.###.#",
-                    "#.#...#.###.#.#.#.#.#...#.#",
-                    "#.#.###.....#.#.....###.#.#",
-                    "#.#...#.#####.#####.#...#.#",
-                    "#.###.#.............#.###.#",
-                    "#...#.#.###########.#.#...#",
-                    "###.#.#......#......#.#.###",
-                    "#...#.#.####.#.####.#.#...#",
-                    "#o....#......P......#....o#",
-                    "###########################"
-            },
-            { // -------- NIVEL 6: máxima complejidad y cruces tácticos --------
-                    "###########################",
-                    "#o..#.......#.#.......#..o#",
-                    "###.#.#####.#.#.#####.#.###",
-                    "#...#...#...#.#...#...#...#",
-                    "#.#####.#.#.#.#.#.#.#####.#",
-                    "#.#...#.#.#.....#.#.#...#.#",
-                    "#.#.#.#.###.###.###.#.#.#.#",
-                    "#...#.#.....#.#.....#.#...#",
-                    "###.#.#.###.#.#.###.#.#.###",
-                    "#...#...#...#.#...#...#...#",
-                    "#.#####.#.###.###.#.#####.#",
-                    "#.......#         #.......#",
-                    "#######.#.##---##.#.#######",
-                    "#.......#.#     #.#.......#",
-                    "  #####.#.# G G #.#.#####  ",
-                    "#######.#.#     #.#.#######",
-                    "#.......#.#######.#.......#",
-                    "#.#####.#.........#.#####.#",
-                    "#...#...#.#######.#...#...#",
-                    "###.#.#.#....#....#.#.#.###",
-                    "#...#.#.#.##.#.##.#.#.#...#",
-                    "#.###.#.#..#.#.#..#.#.###.#",
-                    "#.#...#.#..#.#.#..#.#...#.#",
-                    "#.#.###.#.##.#.##.#.###.#.#",
-                    "#.#.....#....#....#.....#.#",
-                    "#.#####.###########.#####.#",
-                    "#...#...#....#....#...#...#",
-                    "###.#.#.#.##.#.##.#.#.#.###",
-                    "#...#.#......#......#.#...#",
-                    "#o###.#......P......#.###o#",
-                    "###########################"
-            }
-    };
-
     // ============================== ESTADO =================================
-    private State state = State.MENU;
+    private GameState state = GameState.MENU;
     private AnimationTimer timer;
     private Canvas canvas;
     private GraphicsContext gc;
 
-    private char[][] grid;
-    private int rows, cols, levelIdx, score, lives, dotsLeft;
+    private MazeBoard board;
+    private GhostSpawnPathfinder ghostPathfinder;
+    private int levelIdx, score, lives;
     private boolean powerActive, fruitVisible, bonusChainActive;
     private boolean isTestingSingleLevel = false;
     private double powerTime, modeClock, fruitClock, fruitLife, introClock, flashClock;
     private double spawnGrace = 0.0;
     private int modeIndex, ghostsEatenChain, deathAnimT;
-    private Point fruitCell, pacSpawn, ghostSpawnPoint;
 
     private final double[] px = new double[GHOSTS_PER_LEVEL];
     private final double[] py = new double[GHOSTS_PER_LEVEL];
-    private final Dir[] gdir = new Dir[GHOSTS_PER_LEVEL];
+    private final Direction[] gdir = new Direction[GHOSTS_PER_LEVEL];
     private final int[] ghostMode = new int[GHOSTS_PER_LEVEL]; // 0 respawn/casa 1 saliendo 2 fuera 3 ojos volviendo
     private final boolean[] ghostFrightened = new boolean[GHOSTS_PER_LEVEL];
     private final boolean[] ghostImmuneToPower = new boolean[GHOSTS_PER_LEVEL];
@@ -314,12 +85,10 @@ public final class PacMan extends Application {
     private final int[] scatterTX = new int[GHOSTS_PER_LEVEL];
     private final int[] scatterTY = new int[GHOSTS_PER_LEVEL];
 
-    private int[][] distToGhostSpawn;
-
     private double pacX, pacY;
     private double mouthTimer = 0.0;
-    private Dir pacDir = Dir.NONE, pacQueued = Dir.NONE;
-    private Dir pacLastDir = Dir.RIGHT;
+    private Direction pacDir = Direction.NONE, pacQueued = Direction.NONE;
+    private Direction pacLastDir = Direction.RIGHT;
 
     private final List<double[]> popupFx = new ArrayList<>(); // {x, y, age, score}
     private Button btnStart, btnPause, btnMenu, btnTestLevel;
@@ -330,6 +99,10 @@ public final class PacMan extends Application {
     private final Image[] imgGhosts = new Image[4];
     private Image imgGhostFrightened, imgGhostFrightenedWhite;
 
+    /**
+     * [Módulo: Recursos / Sprites]
+     * Carga en memoria todas las imágenes personalizadas de Pac-Man y los fantasmas desde /sprites.
+     */
     private void loadCustomSprites() {
         try {
             imgPacClosed = loadSprite("/sprites/pacman_closed.png");
@@ -348,21 +121,37 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Recursos / Sprites]
+     * Carga una imagen individual desde los recursos del proyecto.
+     * @param resourcePath ruta del recurso dentro del classpath
+     * @return la imagen cargada, o null si no se encuentra
+     */
     private Image loadSprite(String resourcePath) {
         var is = getClass().getResourceAsStream(resourcePath);
         return (is != null) ? new Image(is) : null;
     }
 
     // ============================== ENTRY POINT ============================
+    /**
+     * [Módulo: Entrada / Aplicación]
+     * Punto de entrada principal del programa JavaFX.
+     * @param args argumentos de línea de comandos
+     */
     public static void main(String[] args) {
         launch(args);
     }
 
+    /**
+     * [Módulo: UI / Ventana y Bucle]
+     * Inicializa la ventana, el lienzo (Canvas), los botones/controles de la barra inferior,
+     * los listeners de teclado/ratón y arranca el AnimationTimer principal.
+     */
     @Override
     public void start(Stage stage) {
         loadCustomSprites();
-        int canvasW = MAZES[0][0].length() * CELL;
-        int canvasH = HUD_H + MAZES[0].length * CELL;
+        int canvasW = MazeCatalog.baseCols() * CELL;
+        int canvasH = HUD_H + MazeCatalog.baseRows() * CELL;
 
         canvas = new Canvas(canvasW, canvasH);
         gc = canvas.getGraphicsContext2D();
@@ -371,7 +160,7 @@ public final class PacMan extends Application {
         btnStart = makeButton("▶  INICIAR", this::startGame, 115);
         btnPause = makeButton("⏸ PAUSA", this::togglePause, 105);
         btnMenu  = makeButton("MENÚ", () -> {
-            state = State.MENU;
+            state = GameState.MENU;
             syncButtons();
         }, 90);
 
@@ -424,7 +213,7 @@ public final class PacMan extends Application {
 
         // Clics interactivos en el menú para testear niveles
         canvas.setOnMouseClicked(e -> {
-            if (state == State.MENU) {
+            if (state == GameState.MENU) {
                 double x = e.getX();
                 double y = e.getY() - HUD_H;
                 double w = canvas.getWidth();
@@ -473,6 +262,13 @@ public final class PacMan extends Application {
         timer.start();
     }
 
+    /**
+     * [Módulo: UI / Componentes]
+     * Crea un botón estilizado con efectos visuales (normal, hover, pulsado y deshabilitado) y acción asociada.
+     * @param text texto del botón
+     * @param action acción a ejecutar al pulsarlo
+     * @param prefWidth ancho preferido en píxeles
+     */
     private Button makeButton(String text, Runnable action, double prefWidth) {
         Button b = new Button(text);
         b.setFocusTraversable(false);
@@ -500,8 +296,13 @@ public final class PacMan extends Application {
     }
 
     // ============================== TECLADO ================================
+    /**
+     * [Módulo: Entrada / Controles]
+     * Procesa las pulsaciones de teclado para mover a Pac-Man, pausar, iniciar partida o lanzar niveles de prueba.
+     * @param code código de la tecla pulsada
+     */
     private void handleKey(KeyCode code) {
-        if (state == State.MENU) {
+        if (state == GameState.MENU) {
             switch (code) {
                 case DIGIT1, NUMPAD1 -> { startLevelTest(0); return; }
                 case DIGIT2, NUMPAD2 -> { startLevelTest(1); return; }
@@ -513,27 +314,27 @@ public final class PacMan extends Application {
             }
         }
 
-        Dir d = switch (code) {
-            case UP, W    -> Dir.UP;
-            case DOWN, S  -> Dir.DOWN;
-            case LEFT, A  -> Dir.LEFT;
-            case RIGHT, D -> Dir.RIGHT;
+        Direction d = switch (code) {
+            case UP, W    -> Direction.UP;
+            case DOWN, S  -> Direction.DOWN;
+            case LEFT, A  -> Direction.LEFT;
+            case RIGHT, D -> Direction.RIGHT;
             default       -> null;
         };
         if (d != null) {
-            if (state == State.MENU) startGame();
-            else if (state == State.PLAYING || state == State.PAUSED) pacQueued = d;
-            if (state == State.PAUSED) { state = State.PLAYING; syncButtons(); }
+            if (state == GameState.MENU) startGame();
+            else if (state == GameState.PLAYING || state == GameState.PAUSED) pacQueued = d;
+            if (state == GameState.PAUSED) { state = GameState.PLAYING; syncButtons(); }
             return;
         }
         switch (code) {
             case P, ESCAPE -> {
-                if (state == State.PLAYING || state == State.PAUSED) togglePause();
+                if (state == GameState.PLAYING || state == GameState.PAUSED) togglePause();
             }
             case ENTER, SPACE -> {
-                if (state == State.MENU) startGame();
-                else if (state == State.GAME_OVER || state == State.WIN) {
-                    state = State.MENU;
+                if (state == GameState.MENU) startGame();
+                else if (state == GameState.GAME_OVER || state == GameState.WIN) {
+                    state = GameState.MENU;
                     syncButtons();
                 }
             }
@@ -541,23 +342,35 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Estado de Juego / UI]
+     * Alterna el estado entre jugando (PLAYING) y pausado (PAUSED) y actualiza la barra de botones.
+     */
     private void togglePause() {
-        if (state == State.PLAYING) state = State.PAUSED;
-        else if (state == State.PAUSED) state = State.PLAYING;
+        if (state == GameState.PLAYING) state = GameState.PAUSED;
+        else if (state == GameState.PAUSED) state = GameState.PLAYING;
         syncButtons();
     }
 
+    /**
+     * [Módulo: UI / Controles]
+     * Sincroniza textos y disponibilidad (habilitado/deshabilitado) de los botones y el selector según el estado actual.
+     */
     private void syncButtons() {
-        boolean inGame = (state == State.PLAYING || state == State.PAUSED);
+        boolean inGame = (state == GameState.PLAYING || state == GameState.PAUSED);
         btnStart.setText(inGame ? "↻ REINICIAR" : "▶  INICIAR");
         btnPause.setDisable(!inGame);
-        btnPause.setText(state == State.PAUSED ? "▶ SEGUIR" : "⏸ PAUSA");
-        btnMenu.setDisable(state == State.MENU);
-        comboLevelTest.setDisable(state != State.MENU);
-        btnTestLevel.setDisable(state != State.MENU);
+        btnPause.setText(state == GameState.PAUSED ? "▶ SEGUIR" : "⏸ PAUSA");
+        btnMenu.setDisable(state == GameState.MENU);
+        comboLevelTest.setDisable(state != GameState.MENU);
+        btnTestLevel.setDisable(state != GameState.MENU);
     }
 
     // ============================== NIVELES ================================
+    /**
+     * [Módulo: Niveles / Gestión de Partida]
+     * Inicia una nueva partida completa desde el nivel 1 con puntuación a 0 y vidas iniciales.
+     */
     private void startGame() {
         score = 0;
         lives = START_LIVES;
@@ -565,152 +378,45 @@ public final class PacMan extends Application {
         isTestingSingleLevel = false;
         spawnGrace = 0;
         loadLevel(0);
-        state = State.LEVEL_INTRO;
+        state = GameState.LEVEL_INTRO;
         introClock = 2.0;
         syncButtons();
         canvas.requestFocus();
     }
 
+    /**
+     * [Módulo: Niveles / Gestión de Partida]
+     * Inicia una partida de prueba aislada en un nivel concreto.
+     * @param idx índice del nivel a probar (0 a MAZES.length - 1)
+     */
     private void startLevelTest(int idx) {
-        if (idx < 0 || idx >= MAZES.length) idx = 0;
+        if (idx < 0 || idx >= MazeCatalog.count()) idx = 0;
         score = 0;
         lives = START_LIVES;
         levelIdx = idx;
         isTestingSingleLevel = true;
         spawnGrace = 0;
         loadLevel(idx);
-        state = State.LEVEL_INTRO;
+        state = GameState.LEVEL_INTRO;
         introClock = 2.0;
         syncButtons();
         canvas.requestFocus();
     }
 
+    /**
+     * [Módulo: Mapas / Niveles]
+     * Construye la matriz del laberinto del nivel indicado, ubica spawns, rellena pasillos con puntos,
+     * calcula distancias BFS para los fantasmas, posiciona la fruta extra y reinicia contadores.
+     * @param idx índice del laberinto en MAZES
+     */
     private void loadLevel(int idx) {
-        String[] raw = MAZES[idx];
-        rows = raw.length;
-        cols = Arrays.stream(raw).mapToInt(String::length).max().orElse(0);
-        grid = new char[rows][cols];
-        fruitCell = null;
+        board = MazeBoard.fromLevel(idx);
+        ghostPathfinder = new GhostSpawnPathfinder(board);
 
-        List<Point> gSpawn = new ArrayList<>();
-        int minGR = Integer.MAX_VALUE, maxGR = -1, minGC = Integer.MAX_VALUE, maxGC = -1;
-
-        for (int r = 0; r < rows; r++) {
-            for (int c = 0; c < cols; c++) {
-                char ch = c < raw[r].length() ? raw[r].charAt(c) : '#';
-                switch (ch) {
-                    case 'P' -> { pacSpawn = new Point(c, r); ch = ' '; }
-                    case 'G' -> {
-                        gSpawn.add(new Point(c, r));
-                        minGR = Math.min(minGR, r); maxGR = Math.max(maxGR, r);
-                        minGC = Math.min(minGC, c); maxGC = Math.max(maxGC, c);
-                        ch = ' ';
-                    }
-                    case 'T' -> { fruitCell = new Point(c, r); ch = ' '; }
-                    default -> {}
-                }
-                grid[r][c] = ch;
-            }
-        }
-        if (pacSpawn == null) pacSpawn = new Point(1, 1);
-
-        // Centro / Punto de respawn para los fantasmas
-        Point door = findDoorCenter();
-        if (!gSpawn.isEmpty()) {
-            int sumX = 0, sumY = 0;
-            for (Point p : gSpawn) { sumX += p.x; sumY += p.y; }
-            ghostSpawnPoint = new Point(sumX / gSpawn.size(), sumY / gSpawn.size());
-        } else if (door != null) {
-            ghostSpawnPoint = new Point(door.x, door.y + 2);
-        } else {
-            ghostSpawnPoint = new Point(cols / 2, rows / 2);
-        }
-
-        // Rellenar pasillos con bolas normales '.' excepto en el cuadrado central de spawn,
-        // pero asegurando que alrededor del spawn y por las paredes contiguas haya bolas
-        boolean[][] visited = new boolean[rows][cols];
-        Queue<Point> q = new ArrayDeque<>();
-        q.add(pacSpawn);
-        visited[pacSpawn.y][pacSpawn.x] = true;
-
-        while (!q.isEmpty()) {
-            Point p = q.poll();
-            for (Dir d : new Dir[]{Dir.UP, Dir.DOWN, Dir.LEFT, Dir.RIGHT}) {
-                int nr = p.y + drow(d);
-                int nc = p.x + dcol(d);
-                if (isTunnelRow(p.y)) {
-                    if (nc < 0) nc = cols - 1;
-                    else if (nc >= cols) nc = 0;
-                }
-                if (inside(nr, nc) && !visited[nr][nc]) {
-                    char cChar = grid[nr][nc];
-                    // Pac-Man no entra al spawn de fantasmas (puerta '-' y muros '#')
-                    if (cChar != '#' && cChar != '-') {
-                        visited[nr][nc] = true;
-                        q.add(new Point(nc, nr));
-                        // Si está vacío y no es spawn de Pac-Man ni fruta, rellenar con '.'
-                        if (cChar == ' ' && !(nc == pacSpawn.x && nr == pacSpawn.y)
-                                && (fruitCell == null || !(nc == fruitCell.x && nr == fruitCell.y))) {
-                            grid[nr][nc] = '.';
-                        }
-                    }
-                }
-            }
-        }
-
-        // Recuento total de bolas
-        dotsLeft = 0;
-        for (int r = 0; r < rows; r++) {
-            for (int c = 0; c < cols; c++) {
-                char ch = grid[r][c];
-                if (ch == '.' || ch == 'o') dotsLeft++;
-            }
-        }
-
-        // Precalcular distancias BFS para que los ojos vuelvan DIRECTOS al spawn
-        computeGhostSpawnBFS();
-
-        // Fruta extra (+100): colocarla cerca de la casa de los fantasmas (debajo de la misma),
-        // pero SIEMPRE FUERA del spawn y en una casilla accesible para el jugador (visited[r][c] == true).
-        if (fruitCell == null) {
-            Point doorPoint = (door != null) ? door : ghostSpawnPoint;
-            int startR = doorPoint.y + 4; // Asegura estar fuera y por debajo de la casa de los fantasmas
-            outer:
-            for (int r = startR; r < rows; r++) {
-                for (int d = 0; d < cols; d++) {
-                    int c1 = doorPoint.x + d;
-                    int c2 = doorPoint.x - d;
-                    if (inside(r, c1) && visited[r][c1]) {
-                        fruitCell = new Point(c1, r);
-                        break outer;
-                    }
-                    if (inside(r, c2) && visited[r][c2]) {
-                        fruitCell = new Point(c2, r);
-                        break outer;
-                    }
-                }
-            }
-            if (fruitCell == null) {
-                double minD = Double.MAX_VALUE;
-                for (int r = 0; r < rows; r++) {
-                    for (int c = 0; c < cols; c++) {
-                        if (visited[r][c]) {
-                            double dist = Math.hypot(c - doorPoint.x, r - doorPoint.y);
-                            if (dist < minD) {
-                                minD = dist;
-                                fruitCell = new Point(c, r);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Esquinas scatter (con margen del borde)
-        int[][] corners = {{1, 1}, {cols - 2, 1}, {1, rows - 2}, {cols - 2, rows - 2}};
+        GridPoint[] corners = board.scatterCorners();
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            scatterTX[i] = corners[i][0];
-            scatterTY[i] = corners[i][1];
+            scatterTX[i] = corners[i].x();
+            scatterTY[i] = corners[i].y();
         }
 
         modeClock = 0;
@@ -721,82 +427,64 @@ public final class PacMan extends Application {
         resetPositions();
     }
 
-    private void computeGhostSpawnBFS() {
-        distToGhostSpawn = new int[rows][cols];
-        for (int r = 0; r < rows; r++) {
-            Arrays.fill(distToGhostSpawn[r], Integer.MAX_VALUE);
-        }
-
-        Queue<Point> queue = new ArrayDeque<>();
-        distToGhostSpawn[ghostSpawnPoint.y][ghostSpawnPoint.x] = 0;
-        queue.add(ghostSpawnPoint);
-
-        while (!queue.isEmpty()) {
-            Point p = queue.poll();
-            int currDist = distToGhostSpawn[p.y][p.x];
-
-            for (Dir d : new Dir[]{Dir.UP, Dir.DOWN, Dir.LEFT, Dir.RIGHT}) {
-                int nr = p.y + drow(d);
-                int nc = p.x + dcol(d);
-
-                if (isTunnelRow(p.y)) {
-                    if (nc < 0) nc = cols - 1;
-                    else if (nc >= cols) nc = 0;
-                }
-
-                if (inside(nr, nc)) {
-                    // Los ojos pueden atravesar puertas ('-') pero nunca muros ('#')
-                    if (isWalk(nr, nc, true) && distToGhostSpawn[nr][nc] > currDist + 1) {
-                        distToGhostSpawn[nr][nc] = currDist + 1;
-                        queue.add(new Point(nc, nr));
-                    }
-                }
-            }
-        }
-    }
-
+    /**
+     * [Módulo: Niveles / Entidades]
+     * Restablece las posiciones, direcciones y estados iniciales de Pac-Man y de todos los fantasmas en el nivel actual.
+     */
     private void resetPositions() {
-        pacX = pacSpawn.x * CELL + CELL / 2.0;
-        pacY = pacSpawn.y * CELL + CELL / 2.0;
-        pacDir = Dir.NONE;
-        pacQueued = Dir.NONE;
-        pacLastDir = Dir.RIGHT;
+        GridPoint pacSpawn = board.pacSpawn();
+        GridPoint ghostSpawnPoint = board.ghostSpawn();
+        pacX = pacSpawn.x() * CELL + CELL / 2.0;
+        pacY = pacSpawn.y() * CELL + CELL / 2.0;
+        pacDir = Direction.NONE;
+        pacQueued = Direction.NONE;
+        pacLastDir = Direction.RIGHT;
         deathAnimT = 0;
         spawnGrace = 0.0;
         mouthTimer = 0.0; // Inicia la animación de comer inmediatamente
 
         // Todos los fantasmas salen exactamente en el centro / punto de respawn al empezar nivel
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            px[i] = ghostSpawnPoint.x * CELL + CELL / 2.0;
-            py[i] = ghostSpawnPoint.y * CELL + CELL / 2.0;
+            px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
+            py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
             ghostMode[i] = 0; // En respawn
             ghostHouseTime[i] = 0;
             ghostFrightened[i] = false;
             ghostImmuneToPower[i] = false;
-            gdir[i] = Dir.UP;
+            gdir[i] = Direction.UP;
         }
         powerActive = false;
         powerTime = 0;
     }
 
     // ============================== BUCLE ==================================
+    /**
+     * [Módulo: Bucle de Juego]
+     * Avanza los temporizadores globales (animación de boca, inmunidad, intros, popups) y delega la actualización lógica en PLAYING.
+     * @param dt tiempo transcurrido desde el fotograma anterior (en segundos)
+     */
     private void tick(double dt) {
         mouthTimer += dt; // Animación de la boca comiendo activa continuamente
         if (spawnGrace > 0) spawnGrace -= dt;
 
-        if (state == State.PLAYING) {
+        if (state == GameState.PLAYING) {
             update(dt);
-        } else if (state == State.LEVEL_INTRO) {
+        } else if (state == GameState.LEVEL_INTRO) {
             introClock -= dt;
-            if (introClock <= 0) state = State.PLAYING;
+            if (introClock <= 0) state = GameState.PLAYING;
         }
-        if (state == State.GAME_OVER && deathAnimT > 0) {
+        if (state == GameState.GAME_OVER && deathAnimT > 0) {
             deathAnimT--;
         }
         popupFx.removeIf(p -> (p[2] += dt * 60) > 70);
         if (flashClock > 0) flashClock -= dt;
     }
 
+    /**
+     * [Módulo: Bucle de Juego]
+     * Actualiza la lógica activa de la partida: modo poder, ciclos scatter/chase, aparición de fruta, movimiento y colisiones.
+     * @param dt tiempo transcurrido desde el fotograma anterior (en segundos)
+     */
     private void update(double dt) {
         // Modo poder
         if (powerActive) {
@@ -820,7 +508,7 @@ public final class PacMan extends Application {
         }
         // Fruta
         fruitClock += dt * 1000;
-        if (!fruitVisible && fruitClock >= FRUIT_INTERVAL && fruitCell != null) {
+        if (!fruitVisible && fruitClock >= FRUIT_INTERVAL && board.fruitCell() != null) {
             fruitVisible = true;
             fruitLife = FRUIT_LIFE;
             fruitClock = 0;
@@ -833,16 +521,21 @@ public final class PacMan extends Application {
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) moveGhost(i, dt);
         checkCollisions();
 
-        if (dotsLeft <= 0) nextLevel();
+        if (board.dotsLeft() <= 0) nextLevel();
     }
 
     // ============================== PAC-MAN ================================
+    /**
+     * [Módulo: Jugador / Pac-Man]
+     * Gestiona los giros en cola, el desplazamiento continuo con colisión estricta en muros y el cruce por túneles laterales.
+     * @param dt tiempo transcurrido en segundos
+     */
     private void movePac(double dt) {
         double speed = PAC_BASE + levelIdx * 8;
 
         // 1. Intentar girar o cambiar de sentido hacia pacQueued
-        if (pacQueued != Dir.NONE && pacQueued != pacDir) {
-            if (pacQueued == opposite(pacDir)) {
+        if (pacQueued != Direction.NONE && pacQueued != pacDir) {
+            if (pacQueued == pacDir.opposite()) {
                 // Giro de 180°: inmediato sin necesidad de llegar a la intersección
                 pacDir = pacQueued;
                 pacLastDir = pacDir;
@@ -853,11 +546,11 @@ public final class PacMan extends Application {
                 double targetX = curC * CELL + CELL / 2.0;
                 double targetY = curR * CELL + CELL / 2.0;
 
-                int nextR = curR + drow(pacQueued);
-                int nextC = curC + dcol(pacQueued);
+                int nextR = curR + pacQueued.dRow();
+                int nextC = curC + pacQueued.dCol();
 
-                boolean pathOpen = isWalk(nextR, nextC, false);
-                boolean aligned = (dcol(pacQueued) != 0)
+                boolean pathOpen = board.isWalkable(nextR, nextC, false);
+                boolean aligned = (pacQueued.dCol() != 0)
                         ? Math.abs(pacY - targetY) < 6.0
                         : Math.abs(pacX - targetX) < 6.0;
 
@@ -865,62 +558,64 @@ public final class PacMan extends Application {
                     pacDir = pacQueued;
                     pacLastDir = pacDir;
                     // Centrar firmemente en el eje perpendicular para no chocar ni salirse
-                    if (dcol(pacDir) != 0) pacY = targetY;
+                    if (pacDir.dCol() != 0) pacY = targetY;
                     else pacX = targetX;
                 }
             }
         }
 
-        if (pacDir == Dir.NONE) return;
+        if (pacDir == Direction.NONE) return;
 
+        int rows = board.rows();
+        int cols = board.cols();
         double remaining = speed * dt;
-        while (remaining > 0.0001 && pacDir != Dir.NONE) {
+        while (remaining > 0.0001 && pacDir != Direction.NONE) {
             int curC = (int) Math.round((pacX - CELL / 2.0) / CELL);
             int curR = (int) Math.round((pacY - CELL / 2.0) / CELL);
             double targetX = curC * CELL + CELL / 2.0;
             double targetY = curR * CELL + CELL / 2.0;
 
-            int nextR = curR + drow(pacDir);
-            int nextC = curC + dcol(pacDir);
-            boolean wallAhead = !isWalk(nextR, nextC, false);
+            int nextR = curR + pacDir.dRow();
+            int nextC = curC + pacDir.dCol();
+            boolean wallAhead = !board.isWalkable(nextR, nextC, false);
 
             if (wallAhead) {
                 // Hay muro adelante: no se puede pasar del centro de la celda actual (hitbox estricto)
-                double distToStop = (dcol(pacDir) != 0)
-                        ? (targetX - pacX) * dcol(pacDir)
-                        : (targetY - pacY) * drow(pacDir);
+                double distToStop = (pacDir.dCol() != 0)
+                        ? (targetX - pacX) * pacDir.dCol()
+                        : (targetY - pacY) * pacDir.dRow();
 
                 if (distToStop <= 0.001) {
                     pacX = targetX;
                     pacY = targetY;
-                    pacDir = Dir.NONE;
+                    pacDir = Direction.NONE;
                     break;
                 }
                 double step = Math.min(remaining, distToStop);
-                pacX += dcol(pacDir) * step;
-                pacY += drow(pacDir) * step;
+                pacX += pacDir.dCol() * step;
+                pacY += pacDir.dRow() * step;
                 remaining -= step;
                 if (step >= distToStop) {
                     pacX = targetX;
                     pacY = targetY;
-                    pacDir = Dir.NONE;
+                    pacDir = Direction.NONE;
                     break;
                 }
             } else {
                 // Camino libre: avanzar hacia el centro de la siguiente celda
-                double distToNext = (dcol(pacDir) != 0)
-                        ? ((targetX + dcol(pacDir) * CELL) - pacX) * dcol(pacDir)
-                        : ((targetY + drow(pacDir) * CELL) - pacY) * drow(pacDir);
+                double distToNext = (pacDir.dCol() != 0)
+                        ? ((targetX + pacDir.dCol() * CELL) - pacX) * pacDir.dCol()
+                        : ((targetY + pacDir.dRow() * CELL) - pacY) * pacDir.dRow();
 
                 double step = Math.min(remaining, Math.max(0.1, distToNext));
-                pacX += dcol(pacDir) * step;
-                pacY += drow(pacDir) * step;
+                pacX += pacDir.dCol() * step;
+                pacY += pacDir.dRow() * step;
                 remaining -= step;
             }
 
             // Efecto túnel seguro
             int currentRow = (int) Math.floor(pacY / CELL);
-            if (isTunnelRow(currentRow)) {
+            if (board.isTunnelRow(currentRow)) {
                 if (pacX < -CELL / 2.0) pacX = cols * CELL + CELL / 2.0 - 1;
                 else if (pacX > cols * CELL + CELL / 2.0) pacX = -CELL / 2.0 + 1;
             } else {
@@ -931,31 +626,32 @@ public final class PacMan extends Application {
         }
     }
 
-    private boolean isWalk(int r, int c, boolean ghostThroughDoor) {
-        if (r < 0 || r >= rows) return false;
-        if (c < 0 || c >= cols) {
-            return isTunnelRow(r);
-        }
-        char ch = grid[r][c];
-        if (ch == '#') return false; // Muro: NUNCA atravesable por nada ni nadie
-        return ch != '-' || ghostThroughDoor;
-    }
-
-    private boolean isTunnelRow(int r) {
-        return r >= 0 && r < rows && grid[r][0] != '#' && grid[r][cols - 1] != '#';
-    }
-
     // ============================== FANTASMAS ==============================
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Determina si el comportamiento global actual de los fantasmas es persecución (chase) o dispersión (scatter).
+     * @return true si toca modo persecución
+     */
     private boolean globalChase() {
-        return modeIndex >= MODE_SEQ.length || MODE_IS_CHASE[modeIndex];
+        return GameConfig.isGlobalChase(modeIndex);
     }
 
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Invierte la dirección de todos los fantasmas que están activos fuera de la casa (modo 2) al cambiar de fase scatter/chase.
+     */
     private void reverseAll() {
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            if (ghostMode[i] == 2) gdir[i] = opposite(gdir[i]);
+            if (ghostMode[i] == 2) gdir[i] = gdir[i].opposite();
         }
     }
 
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Calcula la velocidad y mueve al fantasma indicado según su estado (en casa, saliendo, persiguiendo/huyendo o regresando como ojos).
+     * @param i índice del fantasma (0..3)
+     * @param dt tiempo transcurrido en segundos
+     */
     private void moveGhost(int i, double dt) {
         double pacSpeed = PAC_BASE + levelIdx * 8;
 
@@ -968,9 +664,7 @@ public final class PacMan extends Application {
             speed = Math.max(pacSpeed * 1.8, 220.0); // Ojos: vuelven directo y rápido al respawn
         } else if (ghostMode[i] == 2) {
             if (ghostFrightened[i] && !ghostImmuneToPower[i]) {
-                double ratio = (levelIdx >= 0 && levelIdx < FRIGHTENED_RATIOS.length)
-                        ? FRIGHTENED_RATIOS[levelIdx]
-                        : 0.94;
+                double ratio = GameConfig.getFrightenedRatio(levelIdx);
                 speed = pacSpeed * ratio; // Bajo efectos de bola de poder: más lentos que Pac-Man
             } else {
                 speed = pacSpeed + 1.0; // En modo normal o inmune tras respawn: 1px/s más rápido que Pac-Man
@@ -981,43 +675,47 @@ public final class PacMan extends Application {
 
         if (inTunnelRow(i)) speed *= 0.6;
 
+        GridPoint ghostSpawnPoint = board.ghostSpawn();
+        int rows = board.rows();
+        int cols = board.cols();
+
         // Modo 0: en el centro/respawn esperando su turno de salida escalonada
         if (ghostMode[i] == 0) {
             ghostHouseTime[i] += dt;
-            py[i] += (gdir[i] == Dir.UP ? -1 : 1) * (pacSpeed * 0.5) * dt;
-            double cy = ghostSpawnPoint.y * CELL + CELL / 2.0;
-            if (gdir[i] == Dir.UP && py[i] <= cy - 3) gdir[i] = Dir.DOWN;
-            if (gdir[i] == Dir.DOWN && py[i] >= cy + 3) gdir[i] = Dir.UP;
+            py[i] += (gdir[i] == Direction.UP ? -1 : 1) * (pacSpeed * 0.5) * dt;
+            double cy = ghostSpawnPoint.y() * CELL + CELL / 2.0;
+            if (gdir[i] == Direction.UP && py[i] <= cy - 3) gdir[i] = Direction.DOWN;
+            if (gdir[i] == Direction.DOWN && py[i] >= cy + 3) gdir[i] = Direction.UP;
 
             if (ghostHouseTime[i] > i * 1.8) {
                 ghostMode[i] = 1; // Salir de la casa hacia el laberinto
-                gdir[i] = Dir.UP;
+                gdir[i] = Direction.UP;
             }
             return;
         }
 
         // Modo 1: salir de la casa a través de la puerta hacia el laberinto
         if (ghostMode[i] == 1) {
-            Point door = findDoorCenter();
+            GridPoint door = board.doorCenter();
             if (door != null) {
-                double doorX = door.x * CELL + CELL / 2.0;
-                double doorY = door.y * CELL + CELL / 2.0;
-                double exitY = (door.y - 1) * CELL + CELL / 2.0;
+                double doorX = door.x() * CELL + CELL / 2.0;
+                double doorY = door.y() * CELL + CELL / 2.0;
+                double exitY = (door.y() - 1) * CELL + CELL / 2.0;
 
                 // Primero alinearse horizontalmente con el centro de la puerta
                 if (Math.abs(px[i] - doorX) > 0.8) {
                     double step = Math.min(speed * dt, Math.abs(px[i] - doorX));
                     px[i] += (px[i] < doorX ? 1 : -1) * step;
-                    gdir[i] = (px[i] < doorX) ? Dir.RIGHT : Dir.LEFT;
+                    gdir[i] = (px[i] < doorX) ? Direction.RIGHT : Direction.LEFT;
                     return;
                 } else {
                     px[i] = doorX;
-                    gdir[i] = Dir.UP;
+                    gdir[i] = Direction.UP;
                     py[i] -= speed * dt;
                     if (py[i] <= exitY) {
                         py[i] = exitY;
                         ghostMode[i] = 2; // Ya cruzó la puerta, entra en juego para atacar
-                        chooseGhostDir(i, door.y - 1, door.x, false);
+                        chooseGhostDir(i, door.y() - 1, door.x(), false);
                     }
                     return;
                 }
@@ -1028,16 +726,16 @@ public final class PacMan extends Application {
 
         // Modo 3: Ojos regresando al respawn
         if (ghostMode[i] == 3) {
-            double distToRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x * CELL + CELL / 2.0),
-                    py[i] - (ghostSpawnPoint.y * CELL + CELL / 2.0));
+            double distToRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
+                    py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
             if (distToRespawn < CELL * 0.75) {
                 // Llegaron al centro/punto de respawn:
                 // Vuelven a salir como fantasmas normales y podrán volver a atacar a Pac-Man
-                px[i] = ghostSpawnPoint.x * CELL + CELL / 2.0;
-                py[i] = ghostSpawnPoint.y * CELL + CELL / 2.0;
+                px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
+                py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
                 ghostMode[i] = 1;           // Sale inmediatamente hacia la puerta
                 ghostFrightened[i] = false;  // Normal, no vulnerable
-                gdir[i] = Dir.UP;           // Sube hacia la salida
+                gdir[i] = Direction.UP;      // Sube hacia la salida
 
                 // Al salir de nuevo tras haber respawneado, ignora que Pac-Man esté en modo poder
                 // únicamente hasta que salga de ese modo poder
@@ -1053,10 +751,10 @@ public final class PacMan extends Application {
         double remaining = speed * dt;
         int maxSteps = 10;
 
-        while (remaining > 0.0001 && maxSteps-- > 0 && gdir[i] != Dir.NONE) {
+        while (remaining > 0.0001 && maxSteps-- > 0 && gdir[i] != Direction.NONE) {
             int curC = (int) Math.round((px[i] - CELL / 2.0) / CELL);
             int curR = (int) Math.round((py[i] - CELL / 2.0) / CELL);
-            if (isTunnelRow(curR)) {
+            if (board.isTunnelRow(curR)) {
                 if (curC < 0) curC = cols - 1;
                 else if (curC >= cols) curC = 0;
             } else {
@@ -1068,31 +766,31 @@ public final class PacMan extends Application {
             double centerY = curR * CELL + CELL / 2.0;
 
             // Centrado perpendicular estricto en el pasillo
-            if (dcol(gdir[i]) != 0) {
+            if (gdir[i].dCol() != 0) {
                 py[i] = centerY;
-            } else if (drow(gdir[i]) != 0) {
+            } else if (gdir[i].dRow() != 0) {
                 px[i] = centerX;
             }
 
             // Distancia restante para llegar al centro de la celda actual
-            double toCenter = (centerX - px[i]) * dcol(gdir[i]) + (centerY - py[i]) * drow(gdir[i]);
+            double toCenter = (centerX - px[i]) * gdir[i].dCol() + (centerY - py[i]) * gdir[i].dRow();
             if (toCenter > 0.001) {
                 double step = Math.min(remaining, toCenter);
-                px[i] += dcol(gdir[i]) * step;
-                py[i] += drow(gdir[i]) * step;
+                px[i] += gdir[i].dCol() * step;
+                py[i] += gdir[i].dRow() * step;
                 remaining -= step;
                 if (step >= toCenter) {
                     px[i] = centerX;
                     py[i] = centerY;
                     if (ghostMode[i] == 3) {
-                        double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x * CELL + CELL / 2.0),
-                                py[i] - (ghostSpawnPoint.y * CELL + CELL / 2.0));
+                        double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
+                                py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
                         if (dRespawn < CELL * 0.75) {
-                            px[i] = ghostSpawnPoint.x * CELL + CELL / 2.0;
-                            py[i] = ghostSpawnPoint.y * CELL + CELL / 2.0;
+                            px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
+                            py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
                             ghostMode[i] = 1;
                             ghostFrightened[i] = false;
-                            gdir[i] = Dir.UP;
+                            gdir[i] = Direction.UP;
                             if (powerActive) ghostImmuneToPower[i] = true;
                             return;
                         }
@@ -1101,48 +799,48 @@ public final class PacMan extends Application {
                 }
             } else {
                 // Ya en el centro exacto de la celda actual, intentamos avanzar hacia la siguiente
-                int nextR = curR + drow(gdir[i]);
-                int nextC = curC + dcol(gdir[i]);
-                if (isTunnelRow(curR)) {
+                int nextR = curR + gdir[i].dRow();
+                int nextC = curC + gdir[i].dCol();
+                if (board.isTunnelRow(curR)) {
                     if (nextC < 0) nextC = cols - 1;
                     else if (nextC >= cols) nextC = 0;
                 }
 
-                boolean wallAhead = !isWalk(nextR, nextC, throughDoor);
+                boolean wallAhead = !board.isWalkable(nextR, nextC, throughDoor);
                 if (wallAhead) {
                     px[i] = centerX;
                     py[i] = centerY;
                     chooseGhostDir(i, curR, curC, throughDoor);
-                    int testR = curR + drow(gdir[i]);
-                    int testC = curC + dcol(gdir[i]);
-                    if (isTunnelRow(curR)) {
+                    int testR = curR + gdir[i].dRow();
+                    int testC = curC + gdir[i].dCol();
+                    if (board.isTunnelRow(curR)) {
                         if (testC < 0) testC = cols - 1;
                         else if (testC >= cols) testC = 0;
                     }
-                    if (!isWalk(testR, testC, throughDoor)) {
+                    if (!board.isWalkable(testR, testC, throughDoor)) {
                         break;
                     }
                     continue;
                 } else {
                     double nextCenterX = nextC * CELL + CELL / 2.0;
                     double nextCenterY = nextR * CELL + CELL / 2.0;
-                    double distToNext = (nextCenterX - px[i]) * dcol(gdir[i]) + (nextCenterY - py[i]) * drow(gdir[i]);
+                    double distToNext = (nextCenterX - px[i]) * gdir[i].dCol() + (nextCenterY - py[i]) * gdir[i].dRow();
                     double step = Math.min(remaining, distToNext);
-                    px[i] += dcol(gdir[i]) * step;
-                    py[i] += drow(gdir[i]) * step;
+                    px[i] += gdir[i].dCol() * step;
+                    py[i] += gdir[i].dRow() * step;
                     remaining -= step;
                     if (step >= distToNext) {
                         px[i] = nextCenterX;
                         py[i] = nextCenterY;
                         if (ghostMode[i] == 3) {
-                            double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x * CELL + CELL / 2.0),
-                                    py[i] - (ghostSpawnPoint.y * CELL + CELL / 2.0));
+                            double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
+                                    py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
                             if (dRespawn < CELL * 0.75) {
-                                px[i] = ghostSpawnPoint.x * CELL + CELL / 2.0;
-                                py[i] = ghostSpawnPoint.y * CELL + CELL / 2.0;
+                                px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
+                                py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
                                 ghostMode[i] = 1;
                                 ghostFrightened[i] = false;
-                                gdir[i] = Dir.UP;
+                                gdir[i] = Direction.UP;
                                 if (powerActive) ghostImmuneToPower[i] = true;
                                 return;
                             }
@@ -1154,7 +852,7 @@ public final class PacMan extends Application {
 
             // Efecto túnel seguro y límites exteriores impenetrables
             int currentRow = (int) Math.floor(py[i] / CELL);
-            if (isTunnelRow(currentRow)) {
+            if (board.isTunnelRow(currentRow)) {
                 if (px[i] < -CELL / 2.0) px[i] = cols * CELL + CELL / 2.0 - 1;
                 else if (px[i] > cols * CELL + CELL / 2.0) px[i] = -CELL / 2.0 + 1;
             } else {
@@ -1164,54 +862,49 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Comprueba si el fantasma indicado se encuentra actualmente en una fila con túnel lateral.
+     * @param i índice del fantasma
+     * @return true si está en una fila de túnel
+     */
     private boolean inTunnelRow(int i) {
         int r = (int) (py[i] / CELL);
-        return isTunnelRow(r);
+        return board.isTunnelRow(r);
     }
 
-    private Point findDoorCenter() {
-        int count = 0;
-        int sumC = 0;
-        int doorR = -1;
-        for (int r = 0; r < rows; r++) {
-            for (int c = 0; c < cols; c++) {
-                if (grid[r][c] == '-') {
-                    sumC += c;
-                    doorR = r;
-                    count++;
-                }
-            }
-        }
-        if (count > 0) {
-            return new Point(sumC / count, doorR);
-        }
-        return null;
-    }
-
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Elige la siguiente dirección válida del fantasma en una intersección o centro de celda (BFS para ojos, huida o persecución).
+     * @param i índice del fantasma
+     * @param r fila actual
+     * @param c columna actual
+     * @param throughDoor true si puede atravesar la puerta de respawn
+     */
     private void chooseGhostDir(int i, int r, int c, boolean throughDoor) {
-        List<Dir> opts = new ArrayList<>();
+        List<Direction> opts = new ArrayList<>();
         boolean isEyes = (ghostMode[i] == 3);
-        for (Dir d : Dir.values()) {
-            if (d == Dir.NONE) continue;
+        for (Direction d : Direction.values()) {
+            if (d == Direction.NONE) continue;
             // Los ojos volviendo al punto de respawn pueden girar 180° si es el camino más corto
-            if (!isEyes && d == opposite(gdir[i])) continue;
-            int nr = r + drow(d), nc = c + dcol(d);
-            if (!inside(nr, nc)) {
-                if (isTunnelRow(r) && (d == Dir.LEFT || d == Dir.RIGHT)) opts.add(d);
+            if (!isEyes && d == gdir[i].opposite()) continue;
+            int nr = r + d.dRow(), nc = c + d.dCol();
+            if (!board.inside(nr, nc)) {
+                if (board.isTunnelRow(r) && (d == Direction.LEFT || d == Direction.RIGHT)) opts.add(d);
                 continue;
             }
-            if (isWalk(nr, nc, throughDoor)) opts.add(d);
+            if (board.isWalkable(nr, nc, throughDoor)) opts.add(d);
         }
         if (opts.isEmpty()) {
-            Dir opp = opposite(gdir[i]);
-            int nr = r + drow(opp), nc = c + dcol(opp);
-            if (isWalk(nr, nc, throughDoor) || (isTunnelRow(r) && (opp == Dir.LEFT || opp == Dir.RIGHT))) {
+            Direction opp = gdir[i].opposite();
+            int nr = r + opp.dRow(), nc = c + opp.dCol();
+            if (board.isWalkable(nr, nc, throughDoor) || (board.isTunnelRow(r) && (opp == Direction.LEFT || opp == Direction.RIGHT))) {
                 gdir[i] = opp;
             } else {
-                for (Dir d : Dir.values()) {
-                    if (d == Dir.NONE) continue;
-                    int dnr = r + drow(d), dnc = c + dcol(d);
-                    if (isWalk(dnr, dnc, throughDoor)) {
+                for (Direction d : Direction.values()) {
+                    if (d == Direction.NONE) continue;
+                    int dnr = r + d.dRow(), dnc = c + d.dCol();
+                    if (board.isWalkable(dnr, dnc, throughDoor)) {
                         gdir[i] = d;
                         break;
                     }
@@ -1220,45 +913,17 @@ public final class PacMan extends Application {
             return;
         }
 
-        Dir best;
+        Direction best;
         if (isEyes) {
             // Ojos: van DIRECTOS al centro/punto de respawn siguiendo el camino BFS más corto
-            best = opts.get(0);
-            int minD = Integer.MAX_VALUE;
-            for (Dir d : opts) {
-                int nr = r + drow(d);
-                int nc = c + dcol(d);
-                if (isTunnelRow(r)) {
-                    if (nc < 0) nc = cols - 1;
-                    else if (nc >= cols) nc = 0;
-                }
-                if (inside(nr, nc)) {
-                    int dVal = distToGhostSpawn[nr][nc];
-                    if (dVal < minD) {
-                        minD = dVal;
-                        best = d;
-                    }
-                }
-            }
-            if (minD == Integer.MAX_VALUE) {
-                double minEuc = Double.MAX_VALUE;
-                for (Dir d : opts) {
-                    int nr = r + drow(d), nc = c + dcol(d);
-                    double euc = Math.hypot(nc - ghostSpawnPoint.x, nr - ghostSpawnPoint.y);
-                    if (euc < minEuc) {
-                        minEuc = euc;
-                        best = d;
-                    }
-                }
-            }
-            gdir[i] = best;
+            gdir[i] = ghostPathfinder.bestDirectionToSpawn(board, r, c, opts);
             return;
         } else if (ghostFrightened[i] && !ghostImmuneToPower[i] && ghostMode[i] == 2) {
             // Huir de Pac-Man (solo si está asustado y no es inmune)
             best = opts.get(new Random().nextInt(opts.size()));
             double bd = -1;
-            for (Dir d : opts) {
-                int nr = r + drow(d), nc = c + dcol(d);
+            for (Direction d : opts) {
+                int nr = r + d.dRow(), nc = c + d.dCol();
                 double dist = Math.hypot(nc * CELL - pacX, nr * CELL - pacY);
                 if (dist > bd) { bd = dist; best = d; }
             }
@@ -1270,14 +935,20 @@ public final class PacMan extends Application {
         gdir[i] = best;
     }
 
+    /**
+     * [Módulo: IA / Fantasmas]
+     * Calcula la celda objetivo {fila, columna} de un fantasma según su personalidad (Blinky, Pinky, Inky, Clyde) o su esquina scatter.
+     * @param i índice del fantasma
+     * @return arreglo de 2 enteros {filaObjetivo, columnaObjetivo}
+     */
     private int[] ghostTarget(int i) {
         if (!globalChase()) return new int[]{scatterTY[i], scatterTX[i]};
         int pr = (int) (pacY / CELL), pc = (int) (pacX / CELL);
         return switch (i) {
             case 0 -> new int[]{pr, pc};                                   // Blinky: directo
-            case 1 -> new int[]{pr + drow(pacDir) * 4, pc + dcol(pacDir) * 4}; // Pinky: emboscada
-            case 2 -> new int[]{pr + drow(pacDir) * 2 - ((int)(py[0] / CELL) - pr),
-                    pc + dcol(pacDir) * 2 - ((int)(px[0] / CELL) - pc)};  // Inky: vector doble
+            case 1 -> new int[]{pr + pacDir.dRow() * 4, pc + pacDir.dCol() * 4}; // Pinky: emboscada
+            case 2 -> new int[]{pr + pacDir.dRow() * 2 - ((int)(py[0] / CELL) - pr),
+                    pc + pacDir.dCol() * 2 - ((int)(px[0] / CELL) - pc)};  // Inky: vector doble
             default -> {                                                    // Clyde: tímido
                 double d = Math.hypot((px[3] / CELL) - pc, (py[3] / CELL) - pr);
                 yield d > 8 ? new int[]{pr, pc} : new int[]{scatterTY[3], scatterTX[3]};
@@ -1285,11 +956,21 @@ public final class PacMan extends Application {
         };
     }
 
-    private Dir bestToward(List<Dir> opts, int r, int c, int tr, int tc) {
-        Dir best = opts.get(0);
+    /**
+     * [Módulo: IA / Pathfinding]
+     * Selecciona entre las direcciones candidatas la que minimiza la distancia euclídea al cuadrado hasta una celda objetivo.
+     * @param opts lista de direcciones válidas
+     * @param r fila actual
+     * @param c columna actual
+     * @param tr fila objetivo
+     * @param tc columna objetivo
+     * @return mejor dirección hacia el objetivo
+     */
+    private Direction bestToward(List<Direction> opts, int r, int c, int tr, int tc) {
+        Direction best = opts.get(0);
         double bd = Double.MAX_VALUE;
-        for (Dir d : opts) {
-            int nr = r + drow(d), nc = c + dcol(d);
+        for (Direction d : opts) {
+            int nr = r + d.dRow(), nc = c + d.dCol();
             double dist = (nr - tr) * (nr - tr) + (nc - tc) * (nc - tc);
             if (dist < bd) { bd = dist; best = d; }
         }
@@ -1297,39 +978,38 @@ public final class PacMan extends Application {
     }
 
     // ============================ COLISIONES ===============================
+    /**
+     * [Módulo: Colisiones / Reglas]
+     * Detecta y resuelve colisiones de Pac-Man con puntos, bolas de poder, fruta extra y fantasmas.
+     */
     private void checkCollisions() {
         int pr = (int) Math.floor(pacY / CELL), pc = (int) Math.floor(pacX / CELL);
-        if (inside(pr, pc)) {
-            char ch = grid[pr][pc];
-            if (ch == '.') {
-                grid[pr][pc] = ' ';
-                dotsLeft--;
-                addScore(DOT_SCORE, pc, pr);
-            } else if (ch == 'o') {
-                grid[pr][pc] = ' ';
-                dotsLeft--;
-                addScore(POWER_SCORE, pc, pr);
-                powerActive = true;
-                powerTime = (double) LEVELS[levelIdx][2];
-                ghostsEatenChain = 0;
-                for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-                    // Si Pac-Man se toma otra bola de poder, vuelven a ser comestibles
-                    ghostImmuneToPower[i] = false;
-                    if (ghostMode[i] == 2) {
-                        ghostFrightened[i] = true;
-                        gdir[i] = opposite(gdir[i]);
-                    } else if (ghostMode[i] == 0 || ghostMode[i] == 1) {
-                        ghostFrightened[i] = true;
-                    }
+        char consumed = board.consumeItemAt(pr, pc);
+        if (consumed == '.') {
+            addScore(DOT_SCORE, pc, pr);
+        } else if (consumed == 'o') {
+            addScore(POWER_SCORE, pc, pr);
+            powerActive = true;
+            powerTime = GameConfig.getLevel(levelIdx).powerDurationSeconds();
+            ghostsEatenChain = 0;
+            for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
+                // Si Pac-Man se toma otra bola de poder, vuelven a ser comestibles
+                ghostImmuneToPower[i] = false;
+                if (ghostMode[i] == 2) {
+                    ghostFrightened[i] = true;
+                    gdir[i] = gdir[i].opposite();
+                } else if (ghostMode[i] == 0 || ghostMode[i] == 1) {
+                    ghostFrightened[i] = true;
                 }
             }
         }
         // Fruta extra (+100)
-        if (fruitVisible && fruitCell != null && pr == fruitCell.y && pc == fruitCell.x
-                && Math.hypot(pacX - (fruitCell.x * CELL + CELL / 2.0), pacY - (fruitCell.y * CELL + CELL / 2.0)) < CELL * 0.7) {
+        GridPoint fruitCell = board.fruitCell();
+        if (fruitVisible && fruitCell != null && pr == fruitCell.y() && pc == fruitCell.x()
+                && Math.hypot(pacX - (fruitCell.x() * CELL + CELL / 2.0), pacY - (fruitCell.y() * CELL + CELL / 2.0)) < CELL * 0.7) {
             fruitVisible = false;
             bonusChainActive = true;
-            addScore(FRUIT_SCORE, fruitCell.x, fruitCell.y);
+            addScore(FRUIT_SCORE, fruitCell.x(), fruitCell.y());
         }
         // Fantasmas
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
@@ -1356,64 +1036,70 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Puntuación / Efectos]
+     * Suma puntos al marcador, genera un popup flotante en la celda indicada y activa destello si se comió un fantasma.
+     * @param pts cantidad de puntos a sumar
+     * @param c columna donde mostrar el popup
+     * @param r fila donde mostrar el popup
+     */
     private void addScore(int pts, int c, int r) {
         score += pts;
         popupFx.add(new double[]{c * CELL + CELL / 2.0, r * CELL + CELL / 2.0, 0, pts});
         if (pts >= GHOST_SCORE) flashClock = 0.18;
     }
 
+    /**
+     * [Módulo: Colisiones / Reglas]
+     * Gestiona la pérdida de una vida de Pac-Man; pasa a GAME_OVER si no quedan vidas o lo reposiciona con gracia temporal.
+     */
     private void pacDie() {
         lives--;
         if (lives <= 0) {
             deathAnimT = 60;
-            state = State.GAME_OVER;
+            state = GameState.GAME_OVER;
             syncButtons();
         } else {
             // Solo Pac-Man reaparece en su spawn; los fantasmas NO respawnean y el juego NO se para
-            pacX = pacSpawn.x * CELL + CELL / 2.0;
-            pacY = pacSpawn.y * CELL + CELL / 2.0;
-            pacDir = Dir.NONE;
-            pacQueued = Dir.NONE;
-            pacLastDir = Dir.RIGHT;
+            GridPoint pacSpawn = board.pacSpawn();
+            pacX = pacSpawn.x() * CELL + CELL / 2.0;
+            pacY = pacSpawn.y() * CELL + CELL / 2.0;
+            pacDir = Direction.NONE;
+            pacQueued = Direction.NONE;
+            pacLastDir = Direction.RIGHT;
             spawnGrace = 1.5; // Breve protección de spawn para no morir al instante
-            state = State.PLAYING; // El juego sigue corriendo sin detenerse
+            state = GameState.PLAYING; // El juego sigue corriendo sin detenerse
             // Los fantasmas se quedan exactamente en su última posición (px, py, gdir, ghostMode intactos)
         }
     }
 
+    /**
+     * [Módulo: Niveles / Gestión de Partida]
+     * Avanza al siguiente nivel cuando se recogen todas las bolas, o declara la victoria (WIN) al completar la prueba o el último nivel.
+     */
     private void nextLevel() {
         if (isTestingSingleLevel) {
             // En modo test de un nivel individual, al completarlo se muestra victoria de esa prueba
-            state = State.WIN;
+            state = GameState.WIN;
             syncButtons();
             return;
         }
-        if (levelIdx + 1 >= MAZES.length) {
-            state = State.WIN;
+        if (levelIdx + 1 >= MazeCatalog.count()) {
+            state = GameState.WIN;
             syncButtons();
             return;
         }
         levelIdx++;
         loadLevel(levelIdx);
-        state = State.LEVEL_INTRO;
+        state = GameState.LEVEL_INTRO;
         introClock = 2.0;
     }
 
-    // ============================== UTILIDADES =============================
-    private boolean inside(int r, int c) { return r >= 0 && r < rows && c >= 0 && c < cols; }
-    private int drow(Dir d) { return d == Dir.UP ? -1 : d == Dir.DOWN ? 1 : 0; }
-    private int dcol(Dir d) { return d == Dir.LEFT ? -1 : d == Dir.RIGHT ? 1 : 0; }
-    private Dir opposite(Dir d) {
-        return switch (d) {
-            case UP -> Dir.DOWN;
-            case DOWN -> Dir.UP;
-            case LEFT -> Dir.RIGHT;
-            case RIGHT -> Dir.LEFT;
-            default -> Dir.NONE;
-        };
-    }
-
     // ============================== PINTADO ================================
+    /**
+     * [Módulo: Renderizado / Gráficos]
+     * Limpia el lienzo y dibuja la escena completa (HUD, menú, tablero, superposiciones y destellos) según el estado actual.
+     */
     private void render() {
         gc.clearRect(0, 0, canvas.getWidth(), canvas.getHeight());
         drawHud();
@@ -1425,11 +1111,11 @@ public final class PacMan extends Application {
             case MENU -> drawMenu();
             case LEVEL_INTRO -> {
                 drawBoard(false);
-                drawCenterText((String) LEVELS[levelIdx][0], "¡PREPÁRATE!", Color.YELLOW, Color.WHITE);
+                drawCenterText(GameConfig.getLevel(levelIdx).name(), "¡PREPÁRATE!", Color.YELLOW, Color.WHITE);
             }
             case PLAYING, PAUSED -> {
                 drawBoard(true);
-                if (state == State.PAUSED) {
+                if (state == GameState.PAUSED) {
                     drawOverlay("PAUSA", "Pulsa P o el botón para continuar");
                 }
             }
@@ -1452,6 +1138,10 @@ public final class PacMan extends Application {
         gc.restore();
     }
 
+    /**
+     * [Módulo: Renderizado / HUD]
+     * Dibuja la barra superior con la puntuación, el nombre del nivel, las vidas restantes y el indicador de poder activo.
+     */
     private void drawHud() {
         double w = canvas.getWidth();
         gc.setFill(Color.rgb(14, 14, 34));
@@ -1464,7 +1154,7 @@ public final class PacMan extends Application {
         gc.fillText("PUNTOS: " + score, 16, 20);
 
         gc.setTextAlign(TextAlignment.CENTER);
-        String lvlTitle = (String) LEVELS[levelIdx][0];
+        String lvlTitle = GameConfig.getLevel(levelIdx).name();
         if (isTestingSingleLevel) lvlTitle += " [TEST]";
         gc.fillText(lvlTitle, w / 2.0, 20);
 
@@ -1485,15 +1175,21 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Renderizado / Tablero]
+     * Dibuja los muros, puertas, puntos, bolas de poder, fruta extra y, si se indica, las entidades y popups de puntuación.
+     * @param entities true para renderizar también fantasmas, Pac-Man y popups flotantes
+     */
     private void drawBoard(boolean entities) {
         double w = canvas.getWidth(), h = canvas.getHeight() - HUD_H;
         gc.setFill(BG);
         gc.fillRect(0, 0, w, h);
 
         // Muros y elementos del laberinto
+        int rows = board.rows(), cols = board.cols();
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                char ch = grid[r][c];
+                char ch = board.cellAt(r, c);
                 double x = c * CELL, y = r * CELL;
                 if (ch == '#') {
                     gc.setFill(WALL_BLUE);
@@ -1517,8 +1213,9 @@ public final class PacMan extends Application {
         }
 
         // Fruta extra (+100)
+        GridPoint fruitCell = board.fruitCell();
         if (fruitVisible && fruitCell != null) {
-            double fx = fruitCell.x * CELL + CELL / 2.0, fy = fruitCell.y * CELL + CELL / 2.0;
+            double fx = fruitCell.x() * CELL + CELL / 2.0, fy = fruitCell.y() * CELL + CELL / 2.0;
             int blink = ((int) (fruitLife / 250)) % 2 == 0 ? 1 : 0;
             gc.setFill(blink == 1 ? Color.rgb(255, 80, 80) : Color.rgb(255, 200, 60));
             gc.fillOval(fx - 8, fy - 8, 16, 16);
@@ -1537,7 +1234,7 @@ public final class PacMan extends Application {
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) drawGhost(i);
 
         // Pac-Man: al respawnear sigue teniendo la animación de comer
-        if (state == State.GAME_OVER && deathAnimT > 0) drawPacDeath();
+        if (state == GameState.GAME_OVER && deathAnimT > 0) drawPacDeath();
         else drawPac();
 
         // Popups de puntos
@@ -1551,6 +1248,10 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Renderizado / Entidades]
+     * Dibuja a Pac-Man animado según la apertura de su boca, su dirección y el parpadeo de inmunidad al reaparecer.
+     */
     private void drawPac() {
         if (spawnGrace > 0 && ((int) (spawnGrace * 8)) % 2 == 0) {
             gc.setGlobalAlpha(0.35);
@@ -1559,7 +1260,7 @@ public final class PacMan extends Application {
         }
 
         double mouthAngle = Math.abs(Math.sin(mouthTimer * 12.0)) * 42.0;
-        Dir facing = (pacDir != Dir.NONE) ? pacDir : pacLastDir;
+        Direction facing = (pacDir != Direction.NONE) ? pacDir : pacLastDir;
 
         // Seleccionar frame del sprite según apertura de boca
         Image pacImg = (mouthAngle < 10) ? imgPacClosed
@@ -1602,6 +1303,10 @@ public final class PacMan extends Application {
         gc.setGlobalAlpha(1.0);
     }
 
+    /**
+     * [Módulo: Renderizado / Entidades]
+     * Dibuja la animación de muerte/desaparición de Pac-Man al quedarse sin vidas.
+     */
     private void drawPacDeath() {
         double t = deathAnimT / 60.0; // 1.0 down to 0.0
         double openDeg = (1.0 - t) * 180.0;
@@ -1624,6 +1329,11 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Renderizado / Entidades]
+     * Dibuja un fantasma (sprite o figura geométrica de respaldo) según su estado normal, asustado o solo ojos.
+     * @param i índice del fantasma
+     */
     private void drawGhost(int i) {
         double x = px[i], y = py[i];
         double size = CELL - 2;
@@ -1670,12 +1380,16 @@ public final class PacMan extends Application {
             gc.fillOval(x - 8, y - 6, 7, 8);
             gc.fillOval(x + 1, y - 6, 7, 8);
             gc.setFill(Color.rgb(30, 40, 160));
-            int ox = dcol(gdir[i]) * 2, oy = drow(gdir[i]) * 2;
+            int ox = gdir[i].dCol() * 2, oy = gdir[i].dRow() * 2;
             gc.fillOval(x - 6 + ox, y - 4 + oy, 3, 4);
             gc.fillOval(x + 3 + ox, y - 4 + oy, 3, 4);
         }
     }
 
+    /**
+     * [Módulo: Renderizado / Pantallas]
+     * Dibuja la pantalla de menú inicial con controles, puntuación, botones interactivos de test de niveles y animación decorativa.
+     */
     private void drawMenu() {
         double w = canvas.getWidth(), h = canvas.getHeight() - HUD_H;
         gc.setFill(BG);
@@ -1769,6 +1483,12 @@ public final class PacMan extends Application {
         }
     }
 
+    /**
+     * [Módulo: Renderizado / Pantallas]
+     * Dibuja una capa semitransparente oscura sobre el tablero con un título y subtítulo centrados (pausa, derrota o victoria).
+     * @param title texto principal
+     * @param sub texto secundario
+     */
     private void drawOverlay(String title, String sub) {
         double w = canvas.getWidth(), h = canvas.getHeight() - HUD_H;
         gc.setFill(Color.rgb(0, 0, 0, 0.67));
@@ -1776,6 +1496,14 @@ public final class PacMan extends Application {
         drawCenterText(title, sub, Color.YELLOW, Color.WHITE);
     }
 
+    /**
+     * [Módulo: Renderizado / Pantallas]
+     * Dibuja dos líneas de texto centradas vertical y horizontalmente en el área de juego.
+     * @param t1 texto superior (título)
+     * @param t2 texto inferior (subtítulo)
+     * @param c1 color del título
+     * @param c2 color del subtítulo
+     */
     private void drawCenterText(String t1, String t2, Color c1, Color c2) {
         double w = canvas.getWidth(), h = canvas.getHeight() - HUD_H;
         gc.setTextAlign(TextAlignment.CENTER);
