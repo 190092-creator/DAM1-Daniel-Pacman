@@ -1,5 +1,8 @@
 package es.sanalberto.daniel.pacman;
 
+import es.sanalberto.daniel.pacman.ai.GhostAI;
+import es.sanalberto.daniel.pacman.ai.GhostMover;
+import es.sanalberto.daniel.pacman.ai.PacManMover;
 import es.sanalberto.daniel.pacman.config.Direction;
 import es.sanalberto.daniel.pacman.config.GameConfig;
 import es.sanalberto.daniel.pacman.config.GameState;
@@ -7,6 +10,12 @@ import es.sanalberto.daniel.pacman.config.GridPoint;
 import es.sanalberto.daniel.pacman.map.GhostSpawnPathfinder;
 import es.sanalberto.daniel.pacman.map.MazeBoard;
 import es.sanalberto.daniel.pacman.map.MazeCatalog;
+import es.sanalberto.daniel.pacman.model.FruitBonus;
+import es.sanalberto.daniel.pacman.model.Ghost;
+import es.sanalberto.daniel.pacman.model.GhostBehaviorState;
+import es.sanalberto.daniel.pacman.model.GhostType;
+import es.sanalberto.daniel.pacman.model.PacManEntity;
+import es.sanalberto.daniel.pacman.model.ScorePopup;
 import static es.sanalberto.daniel.pacman.config.GameConfig.*;
 
 import javafx.animation.AnimationTimer;
@@ -33,7 +42,6 @@ import javafx.stage.Stage;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
 
 /**
  * PAC-MAN — JavaFX + JDK 21
@@ -69,28 +77,23 @@ public final class PacMan extends Application {
     private MazeBoard board;
     private GhostSpawnPathfinder ghostPathfinder;
     private int levelIdx, score, lives;
-    private boolean powerActive, fruitVisible, bonusChainActive;
+    private boolean powerActive, bonusChainActive;
     private boolean isTestingSingleLevel = false;
-    private double powerTime, modeClock, fruitClock, fruitLife, introClock, flashClock;
-    private double spawnGrace = 0.0;
-    private int modeIndex, ghostsEatenChain, deathAnimT;
+    private double powerTime, modeClock, introClock, flashClock;
+    private int modeIndex, ghostsEatenChain;
 
-    private final double[] px = new double[GHOSTS_PER_LEVEL];
-    private final double[] py = new double[GHOSTS_PER_LEVEL];
-    private final Direction[] gdir = new Direction[GHOSTS_PER_LEVEL];
-    private final int[] ghostMode = new int[GHOSTS_PER_LEVEL]; // 0 respawn/casa 1 saliendo 2 fuera 3 ojos volviendo
-    private final boolean[] ghostFrightened = new boolean[GHOSTS_PER_LEVEL];
-    private final boolean[] ghostImmuneToPower = new boolean[GHOSTS_PER_LEVEL];
-    private final double[] ghostHouseTime = new double[GHOSTS_PER_LEVEL];
-    private final int[] scatterTX = new int[GHOSTS_PER_LEVEL];
-    private final int[] scatterTY = new int[GHOSTS_PER_LEVEL];
-
-    private double pacX, pacY;
-    private double mouthTimer = 0.0;
-    private Direction pacDir = Direction.NONE, pacQueued = Direction.NONE;
-    private Direction pacLastDir = Direction.RIGHT;
-
-    private final List<double[]> popupFx = new ArrayList<>(); // {x, y, age, score}
+    private final PacManEntity pacMan = new PacManEntity();
+    private final Ghost[] ghosts = {
+            new Ghost(GhostType.BLINKY),
+            new Ghost(GhostType.PINKY),
+            new Ghost(GhostType.INKY),
+            new Ghost(GhostType.CLYDE)
+    };
+    private final FruitBonus fruitBonus = new FruitBonus();
+    private final List<ScorePopup> popupFx = new ArrayList<>();
+    private final PacManMover pacManMover = new PacManMover();
+    private final GhostAI ghostAI = new GhostAI();
+    private final GhostMover ghostMover = new GhostMover(ghostAI);
     private Button btnStart, btnPause, btnMenu, btnTestLevel;
     private ComboBox<String> comboLevelTest;
 
@@ -323,7 +326,7 @@ public final class PacMan extends Application {
         };
         if (d != null) {
             if (state == GameState.MENU) startGame();
-            else if (state == GameState.PLAYING || state == GameState.PAUSED) pacQueued = d;
+            else if (state == GameState.PLAYING || state == GameState.PAUSED) pacMan.setQueuedDir(d);
             if (state == GameState.PAUSED) { state = GameState.PLAYING; syncButtons(); }
             return;
         }
@@ -376,7 +379,7 @@ public final class PacMan extends Application {
         lives = START_LIVES;
         levelIdx = 0;
         isTestingSingleLevel = false;
-        spawnGrace = 0;
+        pacMan.setSpawnGrace(0);
         loadLevel(0);
         state = GameState.LEVEL_INTRO;
         introClock = 2.0;
@@ -395,7 +398,7 @@ public final class PacMan extends Application {
         lives = START_LIVES;
         levelIdx = idx;
         isTestingSingleLevel = true;
-        spawnGrace = 0;
+        pacMan.setSpawnGrace(0);
         loadLevel(idx);
         state = GameState.LEVEL_INTRO;
         introClock = 2.0;
@@ -415,14 +418,12 @@ public final class PacMan extends Application {
 
         GridPoint[] corners = board.scatterCorners();
         for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            scatterTX[i] = corners[i].x();
-            scatterTY[i] = corners[i].y();
+            ghosts[i].setScatterTarget(corners[i]);
         }
 
         modeClock = 0;
         modeIndex = 0;
-        fruitClock = 0;
-        fruitVisible = false;
+        fruitBonus.resetForLevel(board.fruitCell());
         bonusChainActive = false;
         resetPositions();
     }
@@ -432,26 +433,12 @@ public final class PacMan extends Application {
      * Restablece las posiciones, direcciones y estados iniciales de Pac-Man y de todos los fantasmas en el nivel actual.
      */
     private void resetPositions() {
-        GridPoint pacSpawn = board.pacSpawn();
+        pacMan.resetForLevel(board.pacSpawn());
         GridPoint ghostSpawnPoint = board.ghostSpawn();
-        pacX = pacSpawn.x() * CELL + CELL / 2.0;
-        pacY = pacSpawn.y() * CELL + CELL / 2.0;
-        pacDir = Direction.NONE;
-        pacQueued = Direction.NONE;
-        pacLastDir = Direction.RIGHT;
-        deathAnimT = 0;
-        spawnGrace = 0.0;
-        mouthTimer = 0.0; // Inicia la animación de comer inmediatamente
 
         // Todos los fantasmas salen exactamente en el centro / punto de respawn al empezar nivel
-        for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
-            py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
-            ghostMode[i] = 0; // En respawn
-            ghostHouseTime[i] = 0;
-            ghostFrightened[i] = false;
-            ghostImmuneToPower[i] = false;
-            gdir[i] = Direction.UP;
+        for (Ghost g : ghosts) {
+            g.resetToSpawn(ghostSpawnPoint);
         }
         powerActive = false;
         powerTime = 0;
@@ -464,8 +451,7 @@ public final class PacMan extends Application {
      * @param dt tiempo transcurrido desde el fotograma anterior (en segundos)
      */
     private void tick(double dt) {
-        mouthTimer += dt; // Animación de la boca comiendo activa continuamente
-        if (spawnGrace > 0) spawnGrace -= dt;
+        pacMan.advanceTimers(dt); // Animación de la boca comiendo y protección de spawn
 
         if (state == GameState.PLAYING) {
             update(dt);
@@ -473,10 +459,10 @@ public final class PacMan extends Application {
             introClock -= dt;
             if (introClock <= 0) state = GameState.PLAYING;
         }
-        if (state == GameState.GAME_OVER && deathAnimT > 0) {
-            deathAnimT--;
+        if (state == GameState.GAME_OVER) {
+            pacMan.tickDeathAnimation();
         }
-        popupFx.removeIf(p -> (p[2] += dt * 60) > 70);
+        popupFx.removeIf(p -> p.advanceAndIsExpired(dt));
         if (flashClock > 0) flashClock -= dt;
     }
 
@@ -491,9 +477,9 @@ public final class PacMan extends Application {
             powerTime -= dt;
             if (powerTime <= 0) {
                 powerActive = false;
-                for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-                    ghostFrightened[i] = false;
-                    ghostImmuneToPower[i] = false;
+                for (Ghost g : ghosts) {
+                    g.setFrightened(false);
+                    g.setImmuneToPower(false);
                 }
             }
         }
@@ -503,478 +489,20 @@ public final class PacMan extends Application {
             if (modeClock >= MODE_SEQ[modeIndex]) {
                 modeClock = 0;
                 modeIndex++;
-                reverseAll();
+                ghostMover.reverseAllRoaming(ghosts);
             }
         }
         // Fruta
-        fruitClock += dt * 1000;
-        if (!fruitVisible && fruitClock >= FRUIT_INTERVAL && board.fruitCell() != null) {
-            fruitVisible = true;
-            fruitLife = FRUIT_LIFE;
-            fruitClock = 0;
-        } else if (fruitVisible) {
-            fruitLife -= dt * 1000;
-            if (fruitLife <= 0) fruitVisible = false;
-        }
+        fruitBonus.update(dt);
 
-        movePac(dt);
-        for (int i = 0; i < GHOSTS_PER_LEVEL; i++) moveGhost(i, dt);
+        pacManMover.move(pacMan, board, levelIdx, dt);
+        boolean chase = GameConfig.isGlobalChase(modeIndex);
+        for (Ghost g : ghosts) {
+            ghostMover.move(g, board, ghostPathfinder, pacMan, ghosts[0], levelIdx, powerActive, chase, dt);
+        }
         checkCollisions();
 
         if (board.dotsLeft() <= 0) nextLevel();
-    }
-
-    // ============================== PAC-MAN ================================
-    /**
-     * [Módulo: Jugador / Pac-Man]
-     * Gestiona los giros en cola, el desplazamiento continuo con colisión estricta en muros y el cruce por túneles laterales.
-     * @param dt tiempo transcurrido en segundos
-     */
-    private void movePac(double dt) {
-        double speed = PAC_BASE + levelIdx * 8;
-
-        // 1. Intentar girar o cambiar de sentido hacia pacQueued
-        if (pacQueued != Direction.NONE && pacQueued != pacDir) {
-            if (pacQueued == pacDir.opposite()) {
-                // Giro de 180°: inmediato sin necesidad de llegar a la intersección
-                pacDir = pacQueued;
-                pacLastDir = pacDir;
-            } else {
-                // Giro perpendicular: solo si la celda objetivo es transitable y está alineado al pasillo
-                int curC = (int) Math.round((pacX - CELL / 2.0) / CELL);
-                int curR = (int) Math.round((pacY - CELL / 2.0) / CELL);
-                double targetX = curC * CELL + CELL / 2.0;
-                double targetY = curR * CELL + CELL / 2.0;
-
-                int nextR = curR + pacQueued.dRow();
-                int nextC = curC + pacQueued.dCol();
-
-                boolean pathOpen = board.isWalkable(nextR, nextC, false);
-                boolean aligned = (pacQueued.dCol() != 0)
-                        ? Math.abs(pacY - targetY) < 6.0
-                        : Math.abs(pacX - targetX) < 6.0;
-
-                if (pathOpen && aligned) {
-                    pacDir = pacQueued;
-                    pacLastDir = pacDir;
-                    // Centrar firmemente en el eje perpendicular para no chocar ni salirse
-                    if (pacDir.dCol() != 0) pacY = targetY;
-                    else pacX = targetX;
-                }
-            }
-        }
-
-        if (pacDir == Direction.NONE) return;
-
-        int rows = board.rows();
-        int cols = board.cols();
-        double remaining = speed * dt;
-        while (remaining > 0.0001 && pacDir != Direction.NONE) {
-            int curC = (int) Math.round((pacX - CELL / 2.0) / CELL);
-            int curR = (int) Math.round((pacY - CELL / 2.0) / CELL);
-            double targetX = curC * CELL + CELL / 2.0;
-            double targetY = curR * CELL + CELL / 2.0;
-
-            int nextR = curR + pacDir.dRow();
-            int nextC = curC + pacDir.dCol();
-            boolean wallAhead = !board.isWalkable(nextR, nextC, false);
-
-            if (wallAhead) {
-                // Hay muro adelante: no se puede pasar del centro de la celda actual (hitbox estricto)
-                double distToStop = (pacDir.dCol() != 0)
-                        ? (targetX - pacX) * pacDir.dCol()
-                        : (targetY - pacY) * pacDir.dRow();
-
-                if (distToStop <= 0.001) {
-                    pacX = targetX;
-                    pacY = targetY;
-                    pacDir = Direction.NONE;
-                    break;
-                }
-                double step = Math.min(remaining, distToStop);
-                pacX += pacDir.dCol() * step;
-                pacY += pacDir.dRow() * step;
-                remaining -= step;
-                if (step >= distToStop) {
-                    pacX = targetX;
-                    pacY = targetY;
-                    pacDir = Direction.NONE;
-                    break;
-                }
-            } else {
-                // Camino libre: avanzar hacia el centro de la siguiente celda
-                double distToNext = (pacDir.dCol() != 0)
-                        ? ((targetX + pacDir.dCol() * CELL) - pacX) * pacDir.dCol()
-                        : ((targetY + pacDir.dRow() * CELL) - pacY) * pacDir.dRow();
-
-                double step = Math.min(remaining, Math.max(0.1, distToNext));
-                pacX += pacDir.dCol() * step;
-                pacY += pacDir.dRow() * step;
-                remaining -= step;
-            }
-
-            // Efecto túnel seguro
-            int currentRow = (int) Math.floor(pacY / CELL);
-            if (board.isTunnelRow(currentRow)) {
-                if (pacX < -CELL / 2.0) pacX = cols * CELL + CELL / 2.0 - 1;
-                else if (pacX > cols * CELL + CELL / 2.0) pacX = -CELL / 2.0 + 1;
-            } else {
-                // Pared exterior impenetrable: Pac-Man nunca se puede salir del mapa
-                pacX = Math.max(CELL / 2.0, Math.min(cols * CELL - CELL / 2.0, pacX));
-                pacY = Math.max(CELL / 2.0, Math.min(rows * CELL - CELL / 2.0, py[0] != 0 ? pacY : pacY));
-            }
-        }
-    }
-
-    // ============================== FANTASMAS ==============================
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Determina si el comportamiento global actual de los fantasmas es persecución (chase) o dispersión (scatter).
-     * @return true si toca modo persecución
-     */
-    private boolean globalChase() {
-        return GameConfig.isGlobalChase(modeIndex);
-    }
-
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Invierte la dirección de todos los fantasmas que están activos fuera de la casa (modo 2) al cambiar de fase scatter/chase.
-     */
-    private void reverseAll() {
-        for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            if (ghostMode[i] == 2) gdir[i] = gdir[i].opposite();
-        }
-    }
-
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Calcula la velocidad y mueve al fantasma indicado según su estado (en casa, saliendo, persiguiendo/huyendo o regresando como ojos).
-     * @param i índice del fantasma (0..3)
-     * @param dt tiempo transcurrido en segundos
-     */
-    private void moveGhost(int i, double dt) {
-        double pacSpeed = PAC_BASE + levelIdx * 8;
-
-        // Velocidad:
-        // - Si Pac-Man está en modo normal: fantasmas 1 px/s más rápidos que Pac-Man
-        // - Si Pac-Man está bajo la bola de poder: fantasmas más lentos según la tabla de proporciones programada
-        // - Si ha respawneado ignorando el modo poder: velocidad normal (1 px/s más rápido que Pac-Man)
-        double speed;
-        if (ghostMode[i] == 3) {
-            speed = Math.max(pacSpeed * 1.8, 220.0); // Ojos: vuelven directo y rápido al respawn
-        } else if (ghostMode[i] == 2) {
-            if (ghostFrightened[i] && !ghostImmuneToPower[i]) {
-                double ratio = GameConfig.getFrightenedRatio(levelIdx);
-                speed = pacSpeed * ratio; // Bajo efectos de bola de poder: más lentos que Pac-Man
-            } else {
-                speed = pacSpeed + 1.0; // En modo normal o inmune tras respawn: 1px/s más rápido que Pac-Man
-            }
-        } else {
-            speed = (pacSpeed + 1.0) * 0.8;
-        }
-
-        if (inTunnelRow(i)) speed *= 0.6;
-
-        GridPoint ghostSpawnPoint = board.ghostSpawn();
-        int rows = board.rows();
-        int cols = board.cols();
-
-        // Modo 0: en el centro/respawn esperando su turno de salida escalonada
-        if (ghostMode[i] == 0) {
-            ghostHouseTime[i] += dt;
-            py[i] += (gdir[i] == Direction.UP ? -1 : 1) * (pacSpeed * 0.5) * dt;
-            double cy = ghostSpawnPoint.y() * CELL + CELL / 2.0;
-            if (gdir[i] == Direction.UP && py[i] <= cy - 3) gdir[i] = Direction.DOWN;
-            if (gdir[i] == Direction.DOWN && py[i] >= cy + 3) gdir[i] = Direction.UP;
-
-            if (ghostHouseTime[i] > i * 1.8) {
-                ghostMode[i] = 1; // Salir de la casa hacia el laberinto
-                gdir[i] = Direction.UP;
-            }
-            return;
-        }
-
-        // Modo 1: salir de la casa a través de la puerta hacia el laberinto
-        if (ghostMode[i] == 1) {
-            GridPoint door = board.doorCenter();
-            if (door != null) {
-                double doorX = door.x() * CELL + CELL / 2.0;
-                double doorY = door.y() * CELL + CELL / 2.0;
-                double exitY = (door.y() - 1) * CELL + CELL / 2.0;
-
-                // Primero alinearse horizontalmente con el centro de la puerta
-                if (Math.abs(px[i] - doorX) > 0.8) {
-                    double step = Math.min(speed * dt, Math.abs(px[i] - doorX));
-                    px[i] += (px[i] < doorX ? 1 : -1) * step;
-                    gdir[i] = (px[i] < doorX) ? Direction.RIGHT : Direction.LEFT;
-                    return;
-                } else {
-                    px[i] = doorX;
-                    gdir[i] = Direction.UP;
-                    py[i] -= speed * dt;
-                    if (py[i] <= exitY) {
-                        py[i] = exitY;
-                        ghostMode[i] = 2; // Ya cruzó la puerta, entra en juego para atacar
-                        chooseGhostDir(i, door.y() - 1, door.x(), false);
-                    }
-                    return;
-                }
-            } else {
-                ghostMode[i] = 2;
-            }
-        }
-
-        // Modo 3: Ojos regresando al respawn
-        if (ghostMode[i] == 3) {
-            double distToRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
-                    py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
-            if (distToRespawn < CELL * 0.75) {
-                // Llegaron al centro/punto de respawn:
-                // Vuelven a salir como fantasmas normales y podrán volver a atacar a Pac-Man
-                px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
-                py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
-                ghostMode[i] = 1;           // Sale inmediatamente hacia la puerta
-                ghostFrightened[i] = false;  // Normal, no vulnerable
-                gdir[i] = Direction.UP;      // Sube hacia la salida
-
-                // Al salir de nuevo tras haber respawneado, ignora que Pac-Man esté en modo poder
-                // únicamente hasta que salga de ese modo poder
-                if (powerActive) {
-                    ghostImmuneToPower[i] = true;
-                }
-                return;
-            }
-        }
-
-        // Modos 2 y 3: Hitbox estricto contra todas las paredes ('#'), solo permitiendo puerta ('-') si es modo 3
-        boolean throughDoor = (ghostMode[i] == 3);
-        double remaining = speed * dt;
-        int maxSteps = 10;
-
-        while (remaining > 0.0001 && maxSteps-- > 0 && gdir[i] != Direction.NONE) {
-            int curC = (int) Math.round((px[i] - CELL / 2.0) / CELL);
-            int curR = (int) Math.round((py[i] - CELL / 2.0) / CELL);
-            if (board.isTunnelRow(curR)) {
-                if (curC < 0) curC = cols - 1;
-                else if (curC >= cols) curC = 0;
-            } else {
-                curC = Math.max(0, Math.min(cols - 1, curC));
-                curR = Math.max(0, Math.min(rows - 1, curR));
-            }
-
-            double centerX = curC * CELL + CELL / 2.0;
-            double centerY = curR * CELL + CELL / 2.0;
-
-            // Centrado perpendicular estricto en el pasillo
-            if (gdir[i].dCol() != 0) {
-                py[i] = centerY;
-            } else if (gdir[i].dRow() != 0) {
-                px[i] = centerX;
-            }
-
-            // Distancia restante para llegar al centro de la celda actual
-            double toCenter = (centerX - px[i]) * gdir[i].dCol() + (centerY - py[i]) * gdir[i].dRow();
-            if (toCenter > 0.001) {
-                double step = Math.min(remaining, toCenter);
-                px[i] += gdir[i].dCol() * step;
-                py[i] += gdir[i].dRow() * step;
-                remaining -= step;
-                if (step >= toCenter) {
-                    px[i] = centerX;
-                    py[i] = centerY;
-                    if (ghostMode[i] == 3) {
-                        double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
-                                py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
-                        if (dRespawn < CELL * 0.75) {
-                            px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
-                            py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
-                            ghostMode[i] = 1;
-                            ghostFrightened[i] = false;
-                            gdir[i] = Direction.UP;
-                            if (powerActive) ghostImmuneToPower[i] = true;
-                            return;
-                        }
-                    }
-                    chooseGhostDir(i, curR, curC, throughDoor);
-                }
-            } else {
-                // Ya en el centro exacto de la celda actual, intentamos avanzar hacia la siguiente
-                int nextR = curR + gdir[i].dRow();
-                int nextC = curC + gdir[i].dCol();
-                if (board.isTunnelRow(curR)) {
-                    if (nextC < 0) nextC = cols - 1;
-                    else if (nextC >= cols) nextC = 0;
-                }
-
-                boolean wallAhead = !board.isWalkable(nextR, nextC, throughDoor);
-                if (wallAhead) {
-                    px[i] = centerX;
-                    py[i] = centerY;
-                    chooseGhostDir(i, curR, curC, throughDoor);
-                    int testR = curR + gdir[i].dRow();
-                    int testC = curC + gdir[i].dCol();
-                    if (board.isTunnelRow(curR)) {
-                        if (testC < 0) testC = cols - 1;
-                        else if (testC >= cols) testC = 0;
-                    }
-                    if (!board.isWalkable(testR, testC, throughDoor)) {
-                        break;
-                    }
-                    continue;
-                } else {
-                    double nextCenterX = nextC * CELL + CELL / 2.0;
-                    double nextCenterY = nextR * CELL + CELL / 2.0;
-                    double distToNext = (nextCenterX - px[i]) * gdir[i].dCol() + (nextCenterY - py[i]) * gdir[i].dRow();
-                    double step = Math.min(remaining, distToNext);
-                    px[i] += gdir[i].dCol() * step;
-                    py[i] += gdir[i].dRow() * step;
-                    remaining -= step;
-                    if (step >= distToNext) {
-                        px[i] = nextCenterX;
-                        py[i] = nextCenterY;
-                        if (ghostMode[i] == 3) {
-                            double dRespawn = Math.hypot(px[i] - (ghostSpawnPoint.x() * CELL + CELL / 2.0),
-                                    py[i] - (ghostSpawnPoint.y() * CELL + CELL / 2.0));
-                            if (dRespawn < CELL * 0.75) {
-                                px[i] = ghostSpawnPoint.x() * CELL + CELL / 2.0;
-                                py[i] = ghostSpawnPoint.y() * CELL + CELL / 2.0;
-                                ghostMode[i] = 1;
-                                ghostFrightened[i] = false;
-                                gdir[i] = Direction.UP;
-                                if (powerActive) ghostImmuneToPower[i] = true;
-                                return;
-                            }
-                        }
-                        chooseGhostDir(i, nextR, nextC, throughDoor);
-                    }
-                }
-            }
-
-            // Efecto túnel seguro y límites exteriores impenetrables
-            int currentRow = (int) Math.floor(py[i] / CELL);
-            if (board.isTunnelRow(currentRow)) {
-                if (px[i] < -CELL / 2.0) px[i] = cols * CELL + CELL / 2.0 - 1;
-                else if (px[i] > cols * CELL + CELL / 2.0) px[i] = -CELL / 2.0 + 1;
-            } else {
-                px[i] = Math.max(CELL / 2.0, Math.min(cols * CELL - CELL / 2.0, px[i]));
-                py[i] = Math.max(CELL / 2.0, Math.min(rows * CELL - CELL / 2.0, py[i]));
-            }
-        }
-    }
-
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Comprueba si el fantasma indicado se encuentra actualmente en una fila con túnel lateral.
-     * @param i índice del fantasma
-     * @return true si está en una fila de túnel
-     */
-    private boolean inTunnelRow(int i) {
-        int r = (int) (py[i] / CELL);
-        return board.isTunnelRow(r);
-    }
-
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Elige la siguiente dirección válida del fantasma en una intersección o centro de celda (BFS para ojos, huida o persecución).
-     * @param i índice del fantasma
-     * @param r fila actual
-     * @param c columna actual
-     * @param throughDoor true si puede atravesar la puerta de respawn
-     */
-    private void chooseGhostDir(int i, int r, int c, boolean throughDoor) {
-        List<Direction> opts = new ArrayList<>();
-        boolean isEyes = (ghostMode[i] == 3);
-        for (Direction d : Direction.values()) {
-            if (d == Direction.NONE) continue;
-            // Los ojos volviendo al punto de respawn pueden girar 180° si es el camino más corto
-            if (!isEyes && d == gdir[i].opposite()) continue;
-            int nr = r + d.dRow(), nc = c + d.dCol();
-            if (!board.inside(nr, nc)) {
-                if (board.isTunnelRow(r) && (d == Direction.LEFT || d == Direction.RIGHT)) opts.add(d);
-                continue;
-            }
-            if (board.isWalkable(nr, nc, throughDoor)) opts.add(d);
-        }
-        if (opts.isEmpty()) {
-            Direction opp = gdir[i].opposite();
-            int nr = r + opp.dRow(), nc = c + opp.dCol();
-            if (board.isWalkable(nr, nc, throughDoor) || (board.isTunnelRow(r) && (opp == Direction.LEFT || opp == Direction.RIGHT))) {
-                gdir[i] = opp;
-            } else {
-                for (Direction d : Direction.values()) {
-                    if (d == Direction.NONE) continue;
-                    int dnr = r + d.dRow(), dnc = c + d.dCol();
-                    if (board.isWalkable(dnr, dnc, throughDoor)) {
-                        gdir[i] = d;
-                        break;
-                    }
-                }
-            }
-            return;
-        }
-
-        Direction best;
-        if (isEyes) {
-            // Ojos: van DIRECTOS al centro/punto de respawn siguiendo el camino BFS más corto
-            gdir[i] = ghostPathfinder.bestDirectionToSpawn(board, r, c, opts);
-            return;
-        } else if (ghostFrightened[i] && !ghostImmuneToPower[i] && ghostMode[i] == 2) {
-            // Huir de Pac-Man (solo si está asustado y no es inmune)
-            best = opts.get(new Random().nextInt(opts.size()));
-            double bd = -1;
-            for (Direction d : opts) {
-                int nr = r + d.dRow(), nc = c + d.dCol();
-                double dist = Math.hypot(nc * CELL - pacX, nr * CELL - pacY);
-                if (dist > bd) { bd = dist; best = d; }
-            }
-        } else {
-            // Modo normal scatter / chase
-            int[] t = ghostTarget(i);
-            best = bestToward(opts, r, c, t[0], t[1]);
-        }
-        gdir[i] = best;
-    }
-
-    /**
-     * [Módulo: IA / Fantasmas]
-     * Calcula la celda objetivo {fila, columna} de un fantasma según su personalidad (Blinky, Pinky, Inky, Clyde) o su esquina scatter.
-     * @param i índice del fantasma
-     * @return arreglo de 2 enteros {filaObjetivo, columnaObjetivo}
-     */
-    private int[] ghostTarget(int i) {
-        if (!globalChase()) return new int[]{scatterTY[i], scatterTX[i]};
-        int pr = (int) (pacY / CELL), pc = (int) (pacX / CELL);
-        return switch (i) {
-            case 0 -> new int[]{pr, pc};                                   // Blinky: directo
-            case 1 -> new int[]{pr + pacDir.dRow() * 4, pc + pacDir.dCol() * 4}; // Pinky: emboscada
-            case 2 -> new int[]{pr + pacDir.dRow() * 2 - ((int)(py[0] / CELL) - pr),
-                    pc + pacDir.dCol() * 2 - ((int)(px[0] / CELL) - pc)};  // Inky: vector doble
-            default -> {                                                    // Clyde: tímido
-                double d = Math.hypot((px[3] / CELL) - pc, (py[3] / CELL) - pr);
-                yield d > 8 ? new int[]{pr, pc} : new int[]{scatterTY[3], scatterTX[3]};
-            }
-        };
-    }
-
-    /**
-     * [Módulo: IA / Pathfinding]
-     * Selecciona entre las direcciones candidatas la que minimiza la distancia euclídea al cuadrado hasta una celda objetivo.
-     * @param opts lista de direcciones válidas
-     * @param r fila actual
-     * @param c columna actual
-     * @param tr fila objetivo
-     * @param tc columna objetivo
-     * @return mejor dirección hacia el objetivo
-     */
-    private Direction bestToward(List<Direction> opts, int r, int c, int tr, int tc) {
-        Direction best = opts.get(0);
-        double bd = Double.MAX_VALUE;
-        for (Direction d : opts) {
-            int nr = r + d.dRow(), nc = c + d.dCol();
-            double dist = (nr - tr) * (nr - tr) + (nc - tc) * (nc - tc);
-            if (dist < bd) { bd = dist; best = d; }
-        }
-        return best;
     }
 
     // ============================ COLISIONES ===============================
@@ -983,6 +511,7 @@ public final class PacMan extends Application {
      * Detecta y resuelve colisiones de Pac-Man con puntos, bolas de poder, fruta extra y fantasmas.
      */
     private void checkCollisions() {
+        double pacX = pacMan.x(), pacY = pacMan.y();
         int pr = (int) Math.floor(pacY / CELL), pc = (int) Math.floor(pacX / CELL);
         char consumed = board.consumeItemAt(pr, pc);
         if (consumed == '.') {
@@ -992,42 +521,51 @@ public final class PacMan extends Application {
             powerActive = true;
             powerTime = GameConfig.getLevel(levelIdx).powerDurationSeconds();
             ghostsEatenChain = 0;
-            for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
+            for (Ghost g : ghosts) {
                 // Si Pac-Man se toma otra bola de poder, vuelven a ser comestibles
-                ghostImmuneToPower[i] = false;
-                if (ghostMode[i] == 2) {
-                    ghostFrightened[i] = true;
-                    gdir[i] = gdir[i].opposite();
-                } else if (ghostMode[i] == 0 || ghostMode[i] == 1) {
-                    ghostFrightened[i] = true;
+                g.setImmuneToPower(false);
+                if (g.behaviorState() == GhostBehaviorState.ROAMING) {
+                    g.setFrightened(true);
+                    g.setDir(g.dir().opposite());
+                } else if (g.behaviorState() == GhostBehaviorState.IN_HOUSE
+                        || g.behaviorState() == GhostBehaviorState.EXITING_HOUSE) {
+                    g.setFrightened(true);
                 }
             }
         }
         // Fruta extra (+100)
-        GridPoint fruitCell = board.fruitCell();
-        if (fruitVisible && fruitCell != null && pr == fruitCell.y() && pc == fruitCell.x()
-                && Math.hypot(pacX - (fruitCell.x() * CELL + CELL / 2.0), pacY - (fruitCell.y() * CELL + CELL / 2.0)) < CELL * 0.7) {
-            fruitVisible = false;
+        if (fruitBonus.tryCollect(pacX, pacY, pr, pc)) {
             bonusChainActive = true;
+            GridPoint fruitCell = fruitBonus.cell();
             addScore(FRUIT_SCORE, fruitCell.x(), fruitCell.y());
         }
         // Fantasmas
-        for (int i = 0; i < GHOSTS_PER_LEVEL; i++) {
-            if (ghostMode[i] != 2) continue;
-            if (Math.hypot(px[i] - pacX, py[i] - pacY) < CELL * 0.72) {
-                if (ghostFrightened[i] && !ghostImmuneToPower[i]) {
+        for (Ghost g : ghosts) {
+            if (g.behaviorState() != GhostBehaviorState.ROAMING) continue;
+            if (Math.hypot(g.x() - pacX, g.y() - pacY) < CELL * 0.72) {
+                if (g.isVulnerable()) {
                     // Pac-Man come al fantasma (solo si está asustado y no es inmune)
                     ghostsEatenChain++;
                     int pts = GHOST_SCORE * ghostsEatenChain; // 250, 500, 1000...
-                    addScore(pts, (int) (px[i] / CELL), (int) (py[i] / CELL));
-                    ghostMode[i] = 3;           // Pasa a ser ojos
-                    ghostFrightened[i] = false;  // Ya no es comestible mientras va como ojos
-                    int curC = (int) Math.round((px[i] - CELL / 2.0) / CELL);
-                    int curR = (int) Math.round((py[i] - CELL / 2.0) / CELL);
-                    px[i] = curC * CELL + CELL / 2.0;
-                    py[i] = curR * CELL + CELL / 2.0;
-                    chooseGhostDir(i, curR, curC, true);
-                } else if (spawnGrace <= 0) {
+                    addScore(pts, (int) (g.x() / CELL), (int) (g.y() / CELL));
+                    g.setBehaviorState(GhostBehaviorState.RETURNING_EYES); // Pasa a ser ojos
+                    g.setFrightened(false);                              // Ya no es comestible mientras va como ojos
+                    int curC = (int) Math.round((g.x() - CELL / 2.0) / CELL);
+                    int curR = (int) Math.round((g.y() - CELL / 2.0) / CELL);
+                    g.setX(curC * CELL + CELL / 2.0);
+                    g.setY(curR * CELL + CELL / 2.0);
+                    ghostAI.chooseDirection(
+                            g,
+                            curR,
+                            curC,
+                            true,
+                            board,
+                            ghostPathfinder,
+                            pacMan,
+                            ghosts[0],
+                            GameConfig.isGlobalChase(modeIndex)
+                    );
+                } else if (pacMan.spawnGrace() <= 0) {
                     // Fantasma normal (o que ya revivió en el respawn ignorando el modo poder): mata a Pac-Man
                     pacDie();
                     return;
@@ -1045,7 +583,7 @@ public final class PacMan extends Application {
      */
     private void addScore(int pts, int c, int r) {
         score += pts;
-        popupFx.add(new double[]{c * CELL + CELL / 2.0, r * CELL + CELL / 2.0, 0, pts});
+        popupFx.add(ScorePopup.atCell(c, r, pts));
         if (pts >= GHOST_SCORE) flashClock = 0.18;
     }
 
@@ -1056,20 +594,14 @@ public final class PacMan extends Application {
     private void pacDie() {
         lives--;
         if (lives <= 0) {
-            deathAnimT = 60;
+            pacMan.setDeathAnimTicks(60);
             state = GameState.GAME_OVER;
             syncButtons();
         } else {
             // Solo Pac-Man reaparece en su spawn; los fantasmas NO respawnean y el juego NO se para
-            GridPoint pacSpawn = board.pacSpawn();
-            pacX = pacSpawn.x() * CELL + CELL / 2.0;
-            pacY = pacSpawn.y() * CELL + CELL / 2.0;
-            pacDir = Direction.NONE;
-            pacQueued = Direction.NONE;
-            pacLastDir = Direction.RIGHT;
-            spawnGrace = 1.5; // Breve protección de spawn para no morir al instante
+            pacMan.respawnAfterLifeLoss(board.pacSpawn());
             state = GameState.PLAYING; // El juego sigue corriendo sin detenerse
-            // Los fantasmas se quedan exactamente en su última posición (px, py, gdir, ghostMode intactos)
+            // Los fantasmas se quedan exactamente en su última posición intactos
         }
     }
 
@@ -1213,10 +745,10 @@ public final class PacMan extends Application {
         }
 
         // Fruta extra (+100)
-        GridPoint fruitCell = board.fruitCell();
-        if (fruitVisible && fruitCell != null) {
+        GridPoint fruitCell = fruitBonus.cell();
+        if (fruitBonus.isVisible() && fruitCell != null) {
             double fx = fruitCell.x() * CELL + CELL / 2.0, fy = fruitCell.y() * CELL + CELL / 2.0;
-            int blink = ((int) (fruitLife / 250)) % 2 == 0 ? 1 : 0;
+            int blink = ((int) (fruitBonus.remainingLifeMs() / 250)) % 2 == 0 ? 1 : 0;
             gc.setFill(blink == 1 ? Color.rgb(255, 80, 80) : Color.rgb(255, 200, 60));
             gc.fillOval(fx - 8, fy - 8, 16, 16);
             gc.setFill(Color.rgb(60, 200, 90));
@@ -1231,20 +763,20 @@ public final class PacMan extends Application {
         if (!entities) return;
 
         // Fantasmas
-        for (int i = 0; i < GHOSTS_PER_LEVEL; i++) drawGhost(i);
+        for (Ghost g : ghosts) drawGhost(g);
 
         // Pac-Man: al respawnear sigue teniendo la animación de comer
-        if (state == GameState.GAME_OVER && deathAnimT > 0) drawPacDeath();
+        if (state == GameState.GAME_OVER && pacMan.deathAnimTicks() > 0) drawPacDeath();
         else drawPac();
 
         // Popups de puntos
-        for (double[] p : popupFx) {
-            double alpha = Math.max(0.0, Math.min(1.0, (70.0 - p[2]) / 70.0));
+        for (ScorePopup p : popupFx) {
+            double alpha = p.alpha();
             gc.setFill(Color.color(1.0, 1.0, 1.0, alpha));
             gc.setFont(Font.font("Monospaced", FontWeight.BOLD, 13));
             gc.setTextAlign(TextAlignment.CENTER);
             gc.setTextBaseline(VPos.CENTER);
-            gc.fillText("+" + (int) p[3], p[0], p[1] - p[2] / 3.0);
+            gc.fillText("+" + p.points(), p.x(), p.renderY());
         }
     }
 
@@ -1253,14 +785,17 @@ public final class PacMan extends Application {
      * Dibuja a Pac-Man animado según la apertura de su boca, su dirección y el parpadeo de inmunidad al reaparecer.
      */
     private void drawPac() {
+        double spawnGrace = pacMan.spawnGrace();
         if (spawnGrace > 0 && ((int) (spawnGrace * 8)) % 2 == 0) {
             gc.setGlobalAlpha(0.35);
         } else {
             gc.setGlobalAlpha(1.0);
         }
 
-        double mouthAngle = Math.abs(Math.sin(mouthTimer * 12.0)) * 42.0;
-        Direction facing = (pacDir != Direction.NONE) ? pacDir : pacLastDir;
+        double mouthAngle = Math.abs(Math.sin(pacMan.mouthTimer() * 12.0)) * 42.0;
+        Direction facing = pacMan.facingDirection();
+        double pacX = pacMan.x();
+        double pacY = pacMan.y();
 
         // Seleccionar frame del sprite según apertura de boca
         Image pacImg = (mouthAngle < 10) ? imgPacClosed
@@ -1268,8 +803,6 @@ public final class PacMan extends Application {
                      : imgPacOpen;
 
         double size = CELL - 2;
-        double drawX = pacX - size / 2.0;
-        double drawY = pacY - size / 2.0;
 
         if (pacImg != null) {
             // Rotar el sprite según la dirección
@@ -1308,10 +841,12 @@ public final class PacMan extends Application {
      * Dibuja la animación de muerte/desaparición de Pac-Man al quedarse sin vidas.
      */
     private void drawPacDeath() {
-        double t = deathAnimT / 60.0; // 1.0 down to 0.0
+        double t = pacMan.deathAnimTicks() / 60.0; // 1.0 down to 0.0
         double openDeg = (1.0 - t) * 180.0;
         double extent = Math.max(0.0, 360.0 - 2 * openDeg);
         double start = 90.0 + openDeg;
+        double pacX = pacMan.x();
+        double pacY = pacMan.y();
 
         // Usar sprite de pacman cerrado con alpha progresivo si está disponible
         if (imgPacClosed != null) {
@@ -1332,33 +867,35 @@ public final class PacMan extends Application {
     /**
      * [Módulo: Renderizado / Entidades]
      * Dibuja un fantasma (sprite o figura geométrica de respaldo) según su estado normal, asustado o solo ojos.
-     * @param i índice del fantasma
+     * @param g fantasma a dibujar
      */
-    private void drawGhost(int i) {
-        double x = px[i], y = py[i];
+    private void drawGhost(Ghost g) {
+        double x = g.x(), y = g.y();
         double size = CELL - 2;
         double drawX = x - size / 2.0;
         double drawY = y - size / 2.0;
+        GhostBehaviorState mode = g.behaviorState();
 
         // Determinar qué sprite usar
         Image ghostImg = null;
         Color fallbackBody = null;
 
-        if (ghostMode[i] == 3) {
+        if (mode == GhostBehaviorState.RETURNING_EYES) {
             // Solo ojos (volviendo al respawn): sin sprite de cuerpo, dibujar solo ojos
             fallbackBody = null;
-        } else if (ghostFrightened[i] && !ghostImmuneToPower[i] && ghostMode[i] == 2) {
+        } else if (g.isVulnerable()) {
             // Modo asustado / parpadeo
             boolean flash = powerTime < 2.0 && (((int) (powerTime * 5)) % 2 == 0);
             ghostImg = flash ? imgGhostFrightenedWhite : imgGhostFrightened;
             if (ghostImg == null) fallbackBody = flash ? FRIGHT_FLASH : FRIGHT_BLUE;
         } else {
             // Color normal por índice
-            if (i < imgGhosts.length) ghostImg = imgGhosts[i];
-            if (ghostImg == null) fallbackBody = GHOST_COLORS[i];
+            int idx = g.index();
+            if (idx < imgGhosts.length) ghostImg = imgGhosts[idx];
+            if (ghostImg == null) fallbackBody = GHOST_COLORS[idx];
         }
 
-        if (ghostMode[i] != 3) {
+        if (mode != GhostBehaviorState.RETURNING_EYES) {
             if (ghostImg != null) {
                 gc.drawImage(ghostImg, drawX, drawY, size, size);
             } else if (fallbackBody != null) {
@@ -1374,13 +911,14 @@ public final class PacMan extends Application {
         }
 
         // Ojos (siempre visibles excepto en modo asustado que ya los lleva el sprite)
-        boolean showEyes = ghostMode[i] == 3 || (ghostImg == null && ghostMode[i] != 0);
+        boolean showEyes = mode == GhostBehaviorState.RETURNING_EYES
+                || (ghostImg == null && mode != GhostBehaviorState.IN_HOUSE);
         if (showEyes) {
             gc.setFill(Color.WHITE);
             gc.fillOval(x - 8, y - 6, 7, 8);
             gc.fillOval(x + 1, y - 6, 7, 8);
             gc.setFill(Color.rgb(30, 40, 160));
-            int ox = gdir[i].dCol() * 2, oy = gdir[i].dRow() * 2;
+            int ox = g.dir().dCol() * 2, oy = g.dir().dRow() * 2;
             gc.fillOval(x - 6 + ox, y - 4 + oy, 3, 4);
             gc.fillOval(x + 3 + ox, y - 4 + oy, 3, 4);
         }
